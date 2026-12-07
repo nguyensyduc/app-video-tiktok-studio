@@ -1,0 +1,127 @@
+import { z } from 'zod';
+
+/** Theo dõi kênh TikTok (Creator Rewards). Dữ liệu lấy từ chính trang TikTok Studio đã đăng nhập. */
+
+export const TIKTOK_ID_RE = /^[a-f0-9]{12}$/;
+export const TiktokIdSchema = z.string().regex(TIKTOK_ID_RE);
+
+/** 'YYYY-MM-DD' */
+export const DateKeySchema = z.string().regex(/^\d{4}-\d{2}-\d{2}$/);
+/** 'YYYY-MM' */
+export const MonthKeySchema = z.string().regex(/^\d{4}-\d{2}$/);
+
+export const TiktokAccountSchema = z.object({
+  id: TiktokIdSchema,
+  label: z.string().max(80).default('Tài khoản mới'),
+  username: z.string().max(80).optional(),
+  nickname: z.string().max(120).optional(),
+  /** new: chưa đăng nhập · ok: phiên còn hạn · expired: cần đăng nhập lại · error: lần làm mới gần nhất lỗi */
+  status: z.enum(['new', 'ok', 'expired', 'error']).default('new'),
+  lastRefreshAt: z.number().optional(),
+  lastError: z.string().max(500).optional(),
+  /** Các trang Studio app đã "học" khi bạn duyệt trong cửa sổ Studio – làm mới sẽ mở lại các trang này */
+  pages: z.array(z.string().url()).max(8).default([]),
+  /** Avatar đã thu nhỏ 96×96 (data URL JPEG, vài KB) – giao diện không tải thẳng từ CDN của TikTok */
+  avatar: z.string().max(200_000).regex(/^data:image\/jpeg;base64,/).optional(),
+  /** Mã ảnh avatar (phần URI trước "~") – chỉ tải lại khi avatar đổi */
+  avatarKey: z.string().max(300).optional(),
+});
+export type TiktokAccount = z.infer<typeof TiktokAccountSchema>;
+
+export const DailyEarningSchema = z.object({
+  date: DateKeySchema,
+  revenue: z.number(),
+  qualifiedViews: z.number().optional(),
+});
+export type DailyEarning = z.infer<typeof DailyEarningSchema>;
+
+/** Tổng lượt xem video của kênh theo ngày (mọi video, không chỉ video đủ điều kiện) */
+export const DailyViewsSchema = z.object({
+  date: DateKeySchema,
+  views: z.number().min(0),
+});
+export type DailyViews = z.infer<typeof DailyViewsSchema>;
+
+export const DisqualifiedVideoSchema = z.object({
+  id: z.string().max(64),
+  title: z.string().max(500).default(''),
+  /**
+   * Thời điểm bị loại khỏi chương trình (ms). Studio web không trả ngày bị loại nên đây là ước tính:
+   * lần quét đầu tiên lấy ngày đăng video, các lần sau lấy lúc app phát hiện video bị loại.
+   */
+  disqualifiedAt: z.number(),
+  /** true: disqualifiedAt lấy theo ngày đăng (lần quét đầu), không phải lúc phát hiện */
+  approx: z.boolean().optional(),
+  publishedAt: z.number().optional(),
+  reason: z.string().max(500).optional(),
+  url: z.string().max(500).optional(),
+});
+export type DisqualifiedVideo = z.infer<typeof DisqualifiedVideoSchema>;
+
+/**
+ * Trạng thái chương trình Creator Rewards theo Studio web (/m10n_center/all_programs):
+ *  - active:     nằm trong "active_m10n_programs", không bị hạn chế → đang hoạt động
+ *  - restricted: đang tham gia nhưng access_restriction_info.is_access_restricted = true
+ *  - can_apply:  nằm trong "eligible_to_apply" → chưa tham gia, hoặc đã hết thời hạn bị loại và đăng ký lại được
+ *  - ineligible: nằm trong "ineligible_to_apply" → không đủ điều kiện / bị loại
+ * Studio web KHÔNG trả lý do bị loại hay ngày được tham gia lại một cách rõ ràng; `rejoinAt` chỉ có khi
+ * đối tượng chương trình chứa một mốc thời gian trong tương lai (xem parsers.ts).
+ */
+export const ProgramStatusSchema = z.object({
+  status: z.enum(['active', 'restricted', 'can_apply', 'ineligible', 'unknown']),
+  requirementsMet: z.number().optional(),
+  totalRequirements: z.number().optional(),
+  /** Ngày được tham gia lại (ms), nếu tìm thấy */
+  rejoinAt: z.number().optional(),
+  /** Chữ trên nút của TikTok (vd. "View", "Join", "Ineligible") – để đối chiếu */
+  buttonText: z.string().max(80).optional(),
+  checkedAt: z.number(),
+});
+export type ProgramStatus = z.infer<typeof ProgramStatusSchema>;
+
+export const ChannelDataSchema = z.object({
+  currency: z.string().max(8).optional(),
+  daily: z.array(DailyEarningSchema).default([]),
+  views: z.array(DailyViewsSchema).default([]),
+  /** Lần đầu đọc được danh sách video (để biết video bị loại nào là "mới phát hiện") */
+  postsScannedAt: z.number().optional(),
+  program: ProgramStatusSchema.optional(),
+  disqualified: z.array(DisqualifiedVideoSchema).default([]),
+});
+export type ChannelData = z.infer<typeof ChannelDataSchema>;
+
+export const TiktokStateSchema = z.object({
+  version: z.literal(1).default(1),
+  debugCapture: z.boolean().default(false),
+  accounts: z.array(TiktokAccountSchema).max(50).default([]),
+  data: z.record(TiktokIdSchema, ChannelDataSchema).default({}),
+});
+export type TiktokState = z.infer<typeof TiktokStateSchema>;
+
+/** Kết quả parse JSON từ Studio (trước khi gộp vào dữ liệu đã lưu) */
+/** Video đang bị loại khỏi Creator Rewards (cờ is_punished trong danh sách video của Studio) */
+export interface PunishedVideo {
+  id: string;
+  title: string;
+  publishedAt?: number;
+  url?: string;
+}
+
+export interface ParsedStudio {
+  daily: DailyEarning[];
+  views?: DailyViews[];
+  currency?: string;
+  /** undefined: không đọc được danh sách video lần này (giữ nguyên danh sách cũ) */
+  punished?: PunishedVideo[];
+  /** Video trong chương trình, không bị loại (để gỡ video đã kháng nghị thành công) */
+  eligibleIds?: string[];
+  program?: Omit<ProgramStatus, 'checkedAt'>;
+  username?: string;
+  nickname?: string;
+}
+
+export interface TiktokEvent {
+  accountId: string;
+  phase: 'start' | 'page' | 'done' | 'error';
+  message?: string;
+}

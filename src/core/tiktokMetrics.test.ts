@@ -1,0 +1,173 @@
+
+import { computeStats, mergeParsed, revenueWindow, shiftDate, windowTotal, type ChannelData } from './index';
+
+const at = (s: string) => new Date(s).getTime();
+const DAY = 86_400_000;
+const empty: ChannelData = { daily: [], views: [], disqualified: [] };
+
+describe('computeStats', () => {
+  const now = at('2026-12-07T12:00');
+  const data: ChannelData = {
+    ...empty,
+    currency: 'USD',
+    daily: [
+      { date: '2026-11-29', revenue: 4 },
+      { date: '2026-11-30', revenue: 6 },
+      { date: '2026-12-01', revenue: 1.5 },
+      { date: '2026-12-05', revenue: 2.5 },
+    ],
+    disqualified: [
+      { id: '1', title: 'cũ', disqualifiedAt: at('2026-11-01T00:00') },
+      { id: '2', title: 'mới', disqualifiedAt: at('2026-12-01T00:00') },
+      { id: '3', title: 'vừa đủ 30 ngày', disqualifiedAt: now - 30 * DAY },
+    ],
+  };
+
+  it('tổng tháng chỉ cộng ngày trong tháng đã chọn', () => {
+    expect(computeStats(data, '2026-12', now)).toMatchObject({ monthRevenue: 4, monthDays: 2 });
+    expect(computeStats(data, '2026-11', now)).toMatchObject({ monthRevenue: 10, monthDays: 2 });
+    expect(computeStats(data, '2026-10', now)).toMatchObject({ monthRevenue: 0, monthDays: 0 });
+  });
+
+  it('5 ngày gần nhất tính cả hôm nay; ngày chưa có số là null', () => {
+    const s = computeStats(data, '2026-12', now);
+    expect(s.recent).toEqual([
+      { date: '2026-12-03', revenue: null },
+      { date: '2026-12-04', revenue: null },
+      { date: '2026-12-05', revenue: 2.5 },
+      { date: '2026-12-06', revenue: null },
+      { date: '2026-12-07', revenue: null },
+    ]);
+    expect(s.recentTotal).toBe(2.5);
+  });
+
+  it('5 ngày qua ranh giới tháng, giữ ngày doanh thu 0', () => {
+    const s = computeStats({ ...empty, daily: [{ date: '2026-11-29', revenue: 1 }, { date: '2026-11-30', revenue: 0 }] }, '2026-12', at('2026-12-02T09:00'));
+    expect(s.recent.map((d) => [d.date, d.revenue])).toEqual([
+      ['2026-11-28', null], ['2026-11-29', 1], ['2026-11-30', 0], ['2026-12-01', null], ['2026-12-02', null],
+    ]);
+  });
+
+  it('ngày mới nhất có số liệu', () => {
+    expect(computeStats(data, '2026-12', now).latest).toEqual({ date: '2026-12-05', revenue: 2.5 });
+  });
+
+  it('video lỗi: chỉ 30 ngày gần nhất theo ngày bị loại, mới nhất trước', () => {
+    expect(computeStats(data, '2026-12', now).disqualified30d.map((v) => v.id)).toEqual(['2', '3']);
+  });
+
+  it('chưa có dữ liệu', () => {
+    expect(computeStats(undefined, '2026-12', now)).toMatchObject({
+      latest: null, recentTotal: 0, rpm: null, revenue30d: null, views30d: null, viewsTo: null, viewsDays: 0,
+    });
+  });
+});
+
+describe('view 30 ngày + RPM', () => {
+  const now = at('2026-12-07T12:00');
+  // lượt xem tới 05/12 (TikTok trễ) → khung 30 ngày: 06/11 .. 05/12
+  const data: ChannelData = {
+    ...empty,
+    daily: [
+      { date: '2026-11-05', revenue: 100 }, // ngoài khung
+      { date: '2026-11-06', revenue: 1 },
+      { date: '2026-12-05', revenue: 2 },
+      { date: '2026-12-06', revenue: 50 }, // sau ngày cuối có lượt xem → ngoài khung
+    ],
+    views: [
+      { date: '2026-11-05', views: 9999 }, // ngoài khung
+      { date: '2026-11-06', views: 1000 },
+      { date: '2026-11-20', views: 2000 },
+      { date: '2026-12-05', views: 3000 },
+    ],
+  };
+
+  it('khung 30 ngày kết thúc ở ngày mới nhất có lượt xem', () => {
+    expect(computeStats(data, '2026-12', now)).toMatchObject({ views30d: 6000, viewsDays: 3, viewsTo: '2026-12-05' });
+  });
+
+  it('RPM = thu nhập ÷ view cùng khung × 1000', () => {
+    // (1 + 2) / 6000 × 1000 = 0.5
+    expect(computeStats(data, '2026-12', now)).toMatchObject({ revenue30d: 3, rpm: 0.5 });
+  });
+
+  it('shiftDate qua ranh giới tháng', () => {
+    expect(shiftDate('2026-12-05', -29)).toBe('2026-11-06');
+    expect(shiftDate('2026-03-01', -1)).toBe('2026-02-28');
+  });
+});
+
+describe('revenueWindow (xem các khung 5 ngày trước đó)', () => {
+  const daily = [
+    { date: '2026-11-27', revenue: 1 },
+    { date: '2026-11-28', revenue: 0 },
+    { date: '2026-12-01', revenue: 2.5 },
+  ];
+
+  it('khung kết thúc ở ngày bất kỳ, qua ranh giới tháng', () => {
+    expect(revenueWindow(daily, '2026-12-02')).toEqual([
+      { date: '2026-11-28', revenue: 0 },
+      { date: '2026-11-29', revenue: null },
+      { date: '2026-11-30', revenue: null },
+      { date: '2026-12-01', revenue: 2.5 },
+      { date: '2026-12-02', revenue: null },
+    ]);
+    expect(revenueWindow(daily, shiftDate('2026-12-02', -5)).map((d) => d.date)).toEqual([
+      '2026-11-23', '2026-11-24', '2026-11-25', '2026-11-26', '2026-11-27',
+    ]);
+  });
+
+  it('tổng bỏ qua ngày chưa có số', () => {
+    expect(windowTotal(revenueWindow(daily, '2026-12-02'))).toBe(2.5);
+  });
+});
+
+describe('mergeParsed', () => {
+  const now = at('2026-12-07T12:00');
+
+  it('gộp doanh thu theo ngày, ghi đè số mới', () => {
+    const first = mergeParsed(undefined, { daily: [{ date: '2026-12-04', revenue: 1 }] }, now - 3600_000);
+    const next = mergeParsed(first, {
+      daily: [{ date: '2026-12-04', revenue: 1.2 }, { date: '2026-12-05', revenue: 2 }],
+      currency: 'USD',
+    }, now);
+    expect(next.daily).toEqual([{ date: '2026-12-04', revenue: 1.2 }, { date: '2026-12-05', revenue: 2 }]);
+    expect(next.currency).toBe('USD');
+  });
+
+  it('gộp lượt xem theo ngày', () => {
+    const a = mergeParsed(undefined, { daily: [], views: [{ date: '2026-12-05', views: 10 }] }, now);
+    const b = mergeParsed(a, { daily: [], views: [{ date: '2026-12-05', views: 12 }, { date: '2026-12-06', views: 5 }] }, now);
+    expect(b.views).toEqual([{ date: '2026-12-05', views: 12 }, { date: '2026-12-06', views: 5 }]);
+  });
+
+  describe('video bị loại', () => {
+    const v = (id: string, publishedAt: number) => ({ id, title: id, publishedAt });
+
+    it('lần quét đầu: ngày bị loại ước tính = ngày đăng (approx)', () => {
+      const r = mergeParsed(undefined, { daily: [], punished: [v('a', now - 5 * DAY)], eligibleIds: [] }, now);
+      expect(r.disqualified).toEqual([{ id: 'a', title: 'a', publishedAt: now - 5 * DAY, disqualifiedAt: now - 5 * DAY, approx: true }]);
+      expect(r.postsScannedAt).toBe(now);
+    });
+
+    it('các lần sau: video mới bị loại lấy lúc phát hiện; video cũ giữ nguyên ngày', () => {
+      const first = mergeParsed(undefined, { daily: [], punished: [v('a', now - 5 * DAY)], eligibleIds: ['b'] }, now - DAY);
+      const r = mergeParsed(first, { daily: [], punished: [v('a', now - 5 * DAY), v('b', now - 3 * DAY)], eligibleIds: [] }, now);
+      const byId = Object.fromEntries(r.disqualified.map((x) => [x.id, x]));
+      expect(byId.a).toMatchObject({ disqualifiedAt: now - 5 * DAY, approx: true });
+      expect(byId.b.disqualifiedAt).toBe(now);
+      expect(byId.b.approx).toBeUndefined();
+    });
+
+    it('kháng nghị thành công (video hết bị loại) → gỡ khỏi danh sách', () => {
+      const first = mergeParsed(undefined, { daily: [], punished: [v('a', now - DAY)], eligibleIds: [] }, now - DAY);
+      const r = mergeParsed(first, { daily: [], punished: [], eligibleIds: ['a'] }, now);
+      expect(r.disqualified).toEqual([]);
+    });
+
+    it('lần này không đọc được danh sách video → giữ danh sách cũ', () => {
+      const first = mergeParsed(undefined, { daily: [], punished: [v('a', now - DAY)], eligibleIds: [] }, now - DAY);
+      expect(mergeParsed(first, { daily: [] }, now).disqualified).toHaveLength(1);
+    });
+  });
+});

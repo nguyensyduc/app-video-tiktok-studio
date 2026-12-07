@@ -1,0 +1,198 @@
+import type { DailyEarning, DailyViews, ParsedStudio } from './tiktok';
+
+/**
+ * Đọc số liệu từ các API nội bộ mà trang TikTok Studio (bản web) gọi:
+ *
+ *  - /tiktok/v1/creator/m10n_center/reward_analytics
+ *      m10n_program_user_income[] → chương trình Creator Rewards (m10n_program 9):
+ *      daily_estimated_income[] = { time (giây, 0h UTC), money: { units, nanos, currency } } – 120 ngày
+ *  - /tiktok/v1/creator/m10n_center/reward_analytics_per_post (phân trang, 10 video/trang, mới nhất trước)
+ *      video_analytics_video_list[] = { video_id_str, video_name, publish_date_unix_time, views,
+ *        est_rewards: { units, nanos }, video_analytics_programs: [{ m10n_program, is_punished }] }
+ *  - /aweme/v2/data/insight/?type_requests=[{"insigh_type":"vv_history","days":N,"end_days":E}]
+ *      vv_history[] = { status, value } – N ngày, phần tử cuối là ngày (hôm nay − E); status ≠ 0: chưa có số
+ *  - /tiktokstudio/api/web/user → userBaseInfo.UserProfile.UserBase.{ UniqId, NickName }
+ *
+ * TikTok có thể đổi các API này bất cứ lúc nào. Khi đó: bật "Ghi dữ liệu debug", xem file JSON trong
+ * userData/tiktok-capture rồi sửa file này + parsers.test.ts.
+ */
+
+export interface CapturedResponse {
+  url: string;
+  body: unknown;
+}
+
+export const CREATOR_REWARDS_PROGRAM = 9;
+const DAY = 86_400_000;
+
+type Obj = Record<string, unknown>;
+const isObj = (v: unknown): v is Obj => !!v && typeof v === 'object' && !Array.isArray(v);
+const arr = (v: unknown): Obj[] => (Array.isArray(v) ? v.filter(isObj) : []);
+const num = (v: unknown) =>
+  typeof v === 'number' && Number.isFinite(v) ? v : typeof v === 'string' && /^-?\d+(\.\d+)?$/.test(v) ? Number(v) : undefined;
+const at = (o: unknown, ...keys: string[]): unknown =>
+  keys.reduce<unknown>((v, k) => (isObj(v) ? v[k] : undefined), o);
+
+/** { units, nanos } → số tiền */
+export function money(v: unknown): number | undefined {
+  if (!isObj(v)) return num(v);
+  if (v.units == null && v.nanos == null) return undefined;
+  return Math.round(((num(v.units) ?? 0) + (num(v.nanos) ?? 0) / 1e9) * 1e6) / 1e6;
+}
+
+const pad = (n: number) => String(n).padStart(2, '0');
+/** Ngày theo UTC – doanh thu TikTok tính theo ngày UTC (mốc 0h UTC) */
+export const utcDateKey = (ms: number) => {
+  const d = new Date(ms);
+  return `${d.getUTCFullYear()}-${pad(d.getUTCMonth() + 1)}-${pad(d.getUTCDate())}`;
+};
+const localDateKey = (ms: number) => {
+  const d = new Date(ms);
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`;
+};
+
+const isCreatorRewards = (p: Obj) =>
+  p.m10n_program === CREATOR_REWARDS_PROGRAM || /creator rewards/i.test(String(p.m10n_program_name ?? p.program_name ?? ''));
+
+const pathOf = (url: string) => {
+  try {
+    return new URL(url).pathname;
+  } catch {
+    return url;
+  }
+};
+
+function parseRewardAnalytics(body: Obj, out: ParsedStudio) {
+  const program = arr(body.m10n_program_user_income).find(isCreatorRewards);
+  // Không thấy riêng Creator Rewards → dùng tổng mọi chương trình
+  const series = arr(program ? program.daily_estimated_income : body.daily_estimated_income);
+  // Điểm đầu chuỗi có thể là mốc lẻ (vd. 15:48) cùng ngày với điểm kế tiếp → cộng dồn theo ngày
+  const byDate = new Map<string, number>();
+  for (const d of series) {
+    const t = num(d.time);
+    const revenue = money(d.money);
+    if (t == null || revenue == null) continue;
+    const date = utcDateKey(t * 1000);
+    byDate.set(date, (byDate.get(date) ?? 0) + revenue);
+    const code = at(d, 'money', 'currency', 'code');
+    if (!out.currency && typeof code === 'string' && /^[A-Z]{3}$/.test(code)) out.currency = code;
+  }
+  if (byDate.size >= out.daily.length) {
+    out.daily = [...byDate]
+      .map(([date, revenue]): DailyEarning => ({ date, revenue: Math.round(revenue * 1e6) / 1e6 }))
+      .sort((a, b) => (a.date < b.date ? -1 : 1));
+  }
+}
+
+function parsePerPost(body: Obj, out: ParsedStudio, seen: Set<string>) {
+  out.punished ??= [];
+  out.eligibleIds ??= [];
+  for (const v of arr(body.video_analytics_video_list)) {
+    const id = typeof v.video_id_str === 'string' ? v.video_id_str : '';
+    if (!/^\d{1,25}$/.test(id) || seen.has(id)) continue;
+    seen.add(id);
+    const program = arr(v.video_analytics_programs).find(isCreatorRewards);
+    if (!program) continue;
+    const publishedSec = num(v.publish_date_unix_time);
+    if (program.is_punished === true) {
+      out.punished.push({
+        id,
+        title: typeof v.video_name === 'string' ? v.video_name.slice(0, 500) : '',
+        ...(publishedSec != null ? { publishedAt: publishedSec * 1000 } : {}),
+        url: `https://www.tiktok.com/video/${id}`,
+      });
+    } else {
+      out.eligibleIds.push(id);
+    }
+  }
+}
+
+function parseInsight(url: string, body: Obj, out: ParsedStudio, now: number) {
+  const values = Array.isArray(body.vv_history) ? body.vv_history : null;
+  if (!values?.length) return;
+  let days = values.length;
+  let endDays = 1;
+  try {
+    const reqs = JSON.parse(new URL(url).searchParams.get('type_requests') ?? '[]') as Obj[];
+    const r = reqs.find((x) => x.insigh_type === 'vv_history');
+    days = num(r?.days) ?? days;
+    endDays = num(r?.end_days) ?? endDays;
+  } catch {
+    /* giữ mặc định */
+  }
+  if (days !== values.length) return;
+  const views: DailyViews[] = [];
+  values.forEach((x, i) => {
+    const value = isObj(x) && x.status === 0 ? num(x.value) : undefined;
+    if (value == null || value < 0) return;
+    views.push({ date: localDateKey(now - (endDays + (days - 1 - i)) * DAY), views: value });
+  });
+  if (views.length >= (out.views?.length ?? 0)) out.views = views;
+}
+
+const PROGRAM_LISTS: [string, NonNullable<ParsedStudio['program']>['status']][] = [
+  ['active_m10n_programs', 'active'],
+  ['eligible_to_apply_m10n_programs', 'can_apply'],
+  ['ineligible_to_apply_m10n_programs', 'ineligible'],
+];
+const TIME_KEY = /(time|date|until|end|expire|available|unlock|reapply|rejoin)/i;
+
+/** Mốc thời gian trong tương lai bất kỳ trong đối tượng chương trình (giây hoặc ms) – coi là ngày tham gia lại */
+function futureTime(v: unknown, now: number, depth = 0): number | undefined {
+  if (!isObj(v) || depth > 4) return undefined;
+  for (const [k, x] of Object.entries(v)) {
+    const n = TIME_KEY.test(k) ? num(x) : undefined;
+    const ms = n == null ? undefined : n > 1e12 && n < 1e14 ? n : n > 1e9 && n < 1e11 ? n * 1000 : undefined;
+    if (ms != null && ms > now && ms < now + 3 * 365 * DAY) return ms;
+    const deep = futureTime(x, now, depth + 1);
+    if (deep != null) return deep;
+  }
+  return undefined;
+}
+
+function parseAllPrograms(body: Obj, out: ParsedStudio, now: number) {
+  for (const [list, status] of PROGRAM_LISTS) {
+    const p = arr(body[list]).find((x) => x.m10n_project === CREATOR_REWARDS_PROGRAM || /creator rewards/i.test(String(x.name ?? '')));
+    if (!p) continue;
+    const restricted = at(p, 'access_restriction_info', 'is_access_restricted') === true;
+    const button = at(p, 'web_page_info', 'button_text');
+    const met = num(p.requirements_met);
+    const total = num(p.total_requirements);
+    const rejoinAt = futureTime(p, now);
+    out.program = {
+      status: status === 'active' && restricted ? 'restricted' : status,
+      ...(total ? { requirementsMet: met ?? 0, totalRequirements: total } : {}),
+      ...(rejoinAt != null ? { rejoinAt } : {}),
+      ...(typeof button === 'string' && button ? { buttonText: button.slice(0, 80) } : {}),
+    };
+    return;
+  }
+  // Trả về danh sách nhưng không có Creator Rewards ở nhóm nào
+  if (PROGRAM_LISTS.some(([list]) => Array.isArray(body[list]))) out.program = { status: 'unknown' };
+}
+
+function parseUser(body: Obj, out: ParsedStudio) {
+  const base = at(body, 'userBaseInfo', 'UserProfile', 'UserBase');
+  const username = at(base, 'UniqId');
+  const nickname = at(base, 'NickName');
+  if (!out.username && typeof username === 'string' && /^[\w.]{2,40}$/.test(username)) out.username = username;
+  if (!out.nickname && typeof nickname === 'string' && nickname.trim()) out.nickname = nickname.slice(0, 120);
+}
+
+export function parseStudioResponses(responses: CapturedResponse[], now = Date.now()): ParsedStudio {
+  const out: ParsedStudio = { daily: [] };
+  const seen = new Set<string>();
+
+  for (const { url, body } of responses) {
+    if (!isObj(body)) continue;
+    const status = body.status_code ?? body.statusCode;
+    if (status != null && status !== 0) continue; // vd. 3016030 "Invalid parameters"
+    const path = pathOf(url);
+    if (path.endsWith('/m10n_center/reward_analytics')) parseRewardAnalytics(body, out);
+    else if (path.endsWith('/m10n_center/reward_analytics_per_post')) parsePerPost(body, out, seen);
+    else if (path.endsWith('/data/insight/') || path.endsWith('/data/insight')) parseInsight(url, body, out, now);
+    else if (path.endsWith('/tiktokstudio/api/web/user')) parseUser(body, out);
+    else if (path.endsWith('/m10n_center/all_programs')) parseAllPrograms(body, out, now);
+  }
+  return out;
+}

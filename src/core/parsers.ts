@@ -171,12 +171,47 @@ function parseAllPrograms(body: Obj, out: ParsedStudio, now: number) {
   if (PROGRAM_LISTS.some(([list]) => Array.isArray(body[list]))) out.program = { status: 'unknown' };
 }
 
+/**
+ * Mã ảnh avatar TikTok: "<thư mục>-avt-<…>/<mã ảnh>" (phần đường dẫn trước "~" trong link CDN).
+ * Cùng một ảnh có thể nằm ở nhiều thư mục (vd. tos-maliva-avt-0068/X và tos-no1a-avt-0068c001-no/X).
+ */
+const AVT_URI = /[\w-]*-avt-[\w-]+\/[\w.-]+/;
+
+/**
+ * Tìm avatar trong các trường có tên chứa "avatar" (không phân biệt hoa thường), sâu tối đa 6 tầng.
+ * Chỉ xét trường avatar để không nhặt nhầm ảnh khác trong cùng response.
+ */
+function findAvatar(node: unknown, underAvatar: boolean, depth: number, found: { uri?: string; url?: string }) {
+  if (depth > 6 || (found.uri && found.url)) return;
+  if (typeof node === 'string') {
+    if (!underAvatar) return;
+    const m = node.match(AVT_URI);
+    if (!m) return;
+    if (!found.url && /^https:\/\//.test(node) && node.length <= 2000) found.url = node;
+    if (!found.uri) found.uri = m[0].slice(0, 300);
+    return;
+  }
+  if (Array.isArray(node)) {
+    for (const v of node.slice(0, 20)) findAvatar(v, underAvatar, depth + 1, found);
+    return;
+  }
+  if (isObj(node)) {
+    for (const [k, v] of Object.entries(node)) findAvatar(v, underAvatar || /avatar/i.test(k), depth + 1, found);
+  }
+}
+
 function parseUser(body: Obj, out: ParsedStudio) {
   const base = at(body, 'userBaseInfo', 'UserProfile', 'UserBase');
   const username = at(base, 'UniqId');
   const nickname = at(base, 'NickName');
   if (!out.username && typeof username === 'string' && /^[\w.]{2,40}$/.test(username)) out.username = username;
   if (!out.nickname && typeof nickname === 'string' && nickname.trim()) out.nickname = nickname.slice(0, 120);
+  if (!out.avatarUri) {
+    const found: { uri?: string; url?: string } = {};
+    findAvatar(at(body, 'userBaseInfo') ?? body, false, 0, found);
+    if (found.uri) out.avatarUri = found.uri;
+    if (found.url) out.avatarUrl = found.url;
+  }
 }
 
 export function parseStudioResponses(responses: CapturedResponse[], now = Date.now()): ParsedStudio {

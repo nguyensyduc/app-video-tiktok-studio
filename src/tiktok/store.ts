@@ -1,0 +1,325 @@
+import AsyncStorage from '@react-native-async-storage/async-storage';
+import { Alert } from 'react-native';
+import { create } from 'zustand';
+import { ChannelDataSchema, mergeParsed, monthKey, TiktokStateSchema, type ParsedStudio, type TiktokState } from '../core';
+import { avatarKeyOf, downloadAvatar, imageIdOf, pickAvatar } from './avatar';
+import { hasSession, multiAccountSupported, removeStore } from './native';
+import type { RefreshResult } from './StudioRefresher';
+
+/**
+ * Bản mobile của renderer/store/tiktok.ts + main/tiktok/ipc.ts (desktop): danh sách tài khoản, số liệu,
+ * hàng đợi làm mới. State lưu trong AsyncStorage (không có cookie hay mật khẩu – cookie nằm trong kho
+ * WebView riêng của từng tài khoản, xem native.ts).
+ */
+
+/** Khi app quay lại từ nền: tự làm mới tài khoản có dữ liệu cũ hơn mốc này */
+export const STALE_MS = 30 * 60_000;
+
+const KEY = 'tiktok:state:v1';
+/** Bản thử nghiệm 1 tài khoản trước đây */
+const OLD_KEY = 'tiktok:cache:v1';
+
+const DEFAULT_LABEL = /^(Kênh \d+|Tài khoản mới)$/;
+const NO_DATA = 'Không đọc được số liệu Creator Rewards từ TikTok Studio. Thử Làm mới lại, hoặc bấm Mở Studio xem trang Monetization có số liệu không.';
+const EXPIRED = 'Hết phiên đăng nhập – bấm "Đăng nhập lại"';
+const BUSY_MSG = 'Tài khoản này đang mở Studio hoặc đang làm mới';
+
+/** Mã tài khoản: 12 ký tự hex (TiktokIdSchema). Chỉ là mã nội bộ, không cần ngẫu nhiên mật mã. */
+const newId = () => Array.from({ length: 12 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
+
+interface TiktokStore {
+  state: TiktokState | null;
+  month: string;
+  /** accountId → mô tả việc đang làm (đang chờ / đang mở Studio / đang đọc trang…) */
+  busy: Record<string, string>;
+  /** Tài khoản đang có WebView ẩn làm mới. Mỗi lúc một tài khoản: mỗi WebView Studio tốn vài trăm MB RAM. */
+  active: string | null;
+  queue: string[];
+  /** Tài khoản đang mở cửa sổ Studio (đăng nhập / xem trực tiếp) */
+  studio: string | null;
+  load(): Promise<void>;
+  add(): void;
+  rename(id: string, label: string): void;
+  remove(id: string): Promise<void>;
+  openStudio(id: string): void;
+  /** onStudio: lúc đóng, cửa sổ đang ở trang TikTok Studio (đã đăng nhập) */
+  closeStudio(onStudio: boolean): Promise<void>;
+  refresh(id: string): void;
+  refreshAll(onlyStale?: boolean): void;
+  setMonth(m: string): void;
+  /** StudioRefresher báo đang làm bước nào */
+  setStep(id: string, text: string): void;
+  /** StudioRefresher xong (gọi đúng một lần cho mỗi lần làm mới) */
+  finishRefresh(id: string, r: RefreshResult): Promise<void>;
+}
+
+export const useTiktok = create<TiktokStore>((set, get) => {
+  let writing: Promise<unknown> = Promise.resolve();
+  const persist = (s: TiktokState) => {
+    writing = writing.then(() => AsyncStorage.setItem(KEY, JSON.stringify(s))).catch(() => {});
+  };
+
+  /** Sửa state, kiểm tra bằng schema dùng chung với desktop rồi lưu */
+  const update = (fn: (s: TiktokState) => TiktokState) => {
+    const parsed = TiktokStateSchema.safeParse(fn(get().state ?? TiktokStateSchema.parse({})));
+    if (!parsed.success) {
+      if (__DEV__) console.warn('[tiktok] state không hợp lệ', parsed.error.issues.slice(0, 3));
+      return;
+    }
+    set({ state: parsed.data });
+    persist(parsed.data);
+  };
+
+  const setBusy = (id: string, text: string | null) =>
+    set((s) => {
+      const busy = { ...s.busy };
+      if (text) busy[id] = text;
+      else delete busy[id];
+      return { busy };
+    });
+
+  const account = (id: string) => get().state?.accounts.find((a) => a.id === id);
+
+  const setStatus = (id: string, status: 'expired' | 'error', lastError: string) =>
+    update((s) => ({
+      ...s,
+      accounts: s.accounts.map((a) => (a.id === id ? { ...a, status, lastError: lastError.slice(0, 500) } : a)),
+    }));
+
+  /** Gộp số liệu vừa đọc vào state (giống apply() trong main/tiktok/ipc.ts) */
+  const apply = (id: string, parsed: ParsedStudio) => {
+    const found = parsed.daily.length > 0 || (parsed.views?.length ?? 0) > 0 || parsed.punished != null || parsed.program != null;
+    update((s) => ({
+      ...s,
+      accounts: s.accounts.map((a) => {
+        if (a.id !== id) return a;
+        const username = parsed.username?.slice(0, 80) ?? a.username;
+        return {
+          ...a,
+          username,
+          nickname: parsed.nickname?.slice(0, 120) ?? a.nickname,
+          label: username && DEFAULT_LABEL.test(a.label) ? `@${username}`.slice(0, 80) : a.label,
+          status: 'ok' as const,
+          lastRefreshAt: found ? Date.now() : a.lastRefreshAt,
+          lastError: found ? undefined : NO_DATA,
+        };
+      }),
+      data: found ? { ...s.data, [id]: mergeParsed(s.data[id], parsed) } : s.data,
+    }));
+  };
+
+  /** Avatar chỉ tải lại khi đổi ảnh (link đã ký đổi mỗi lần, mã ảnh thì không) */
+  const updateAvatar = async (id: string, url: string) => {
+    const key = avatarKeyOf(url);
+    const acc = account(id);
+    if (!acc || (acc.avatarKey === key && acc.avatar)) return;
+    const data = await downloadAvatar(url);
+    if (data) update((s) => ({ ...s, accounts: s.accounts.map((a) => (a.id === id ? { ...a, avatar: data, avatarKey: key } : a)) }));
+  };
+
+  /** Avatar đã lưu không phải của kênh này (bản cũ lấy nhầm ảnh trên trang) → xoá, hiện chữ cái đầu */
+  const clearWrongAvatar = (id: string, uri: string) => {
+    const acc = account(id);
+    if (!acc?.avatar || imageIdOf(acc.avatarKey ?? '') === imageIdOf(uri)) return;
+    update((s) => ({
+      ...s,
+      accounts: s.accounts.map((a) => (a.id === id ? { ...a, avatar: undefined, avatarKey: undefined } : a)),
+    }));
+  };
+
+  /** Lấy tài khoản tiếp theo trong hàng đợi: kiểm tra cookie rồi giao cho StudioRefresher (RefreshHost) */
+  let pumping = false;
+  const pump = async () => {
+    if (pumping || get().active || get().studio) return;
+    const id = get().queue[0];
+    if (!id) return;
+    pumping = true;
+    set((s) => ({ queue: s.queue.slice(1) }));
+    try {
+      if (!account(id)) {
+        setBusy(id, null);
+        return;
+      }
+      // Không kiểm tra cookie trước: kho WebView chưa được WebView nào mở (vd. vừa mở app) thì iOS trả danh sách
+      // cookie rỗng → báo nhầm "hết phiên". StudioRefresher tự báo 'expired' khi trang chuyển sang đăng nhập.
+      setBusy(id, 'Đang mở trang Monetization…');
+      set({ active: id });
+    } finally {
+      pumping = false;
+      if (!get().active) pump();
+    }
+  };
+
+  /** State của bản thử nghiệm 1 tài khoản → tài khoản đầu tiên (cần đăng nhập lại vì cookie cũ ở kho mặc định) */
+  const migrateOld = async (): Promise<TiktokState | null> => {
+    const raw = await AsyncStorage.getItem(OLD_KEY);
+    if (!raw) return null;
+    try {
+      const old = JSON.parse(raw) as { data?: unknown; who?: unknown; savedAt?: unknown };
+      const data = ChannelDataSchema.safeParse(old.data);
+      if (!data.success) return null;
+      const who = typeof old.who === 'string' ? old.who : '';
+      const id = newId();
+      const parsed = TiktokStateSchema.safeParse({
+        accounts: [
+          {
+            id,
+            label: (who.split(' · ')[0] || 'Kênh 1').slice(0, 80),
+            username: who.match(/^@(\S+)/)?.[1]?.slice(0, 80),
+            nickname: who.split(' · ')[1]?.slice(0, 120),
+            status: 'expired',
+            lastRefreshAt: typeof old.savedAt === 'number' ? old.savedAt : undefined,
+            lastError: 'App đã chuyển sang lưu đăng nhập riêng cho từng tài khoản – bấm "Đăng nhập lại"',
+          },
+        ],
+        data: { [id]: data.data },
+      });
+      return parsed.success ? parsed.data : null;
+    } catch {
+      return null;
+    }
+  };
+
+  return {
+    state: null,
+    month: monthKey(),
+    busy: {},
+    active: null,
+    queue: [],
+    studio: null,
+
+    async load() {
+      let state: TiktokState | null = null;
+      try {
+        const raw = await AsyncStorage.getItem(KEY);
+        if (raw) {
+          const p = TiktokStateSchema.safeParse(JSON.parse(raw));
+          if (p.success) state = p.data;
+        }
+        if (!state) {
+          state = await migrateOld();
+          if (state) {
+            persist(state);
+            writing = writing.then(() => AsyncStorage.removeItem(OLD_KEY)).catch(() => {});
+          }
+        }
+      } catch {
+        // Hỏng dữ liệu lưu → bắt đầu trống
+      }
+      set({ state: state ?? TiktokStateSchema.parse({}) });
+    },
+
+    add() {
+      const accounts = get().state?.accounts ?? [];
+      if (!multiAccountSupported && accounts.length >= 1) {
+        Alert.alert(
+          'Cần iOS 17 trở lên',
+          'Trên iOS cũ hơn, mọi tài khoản dùng chung một nơi lưu đăng nhập nên app chỉ dùng được 1 tài khoản TikTok.',
+        );
+        return;
+      }
+      const id = newId();
+      update((s) => ({
+        ...s,
+        accounts: [...s.accounts, { id, label: `Kênh ${s.accounts.length + 1}`, status: 'new' as const, pages: [] }],
+      }));
+      // Trên điện thoại: thêm xong mở luôn cửa sổ đăng nhập
+      get().openStudio(id);
+    },
+
+    rename(id, label) {
+      const l = label.trim().slice(0, 80);
+      if (!l) return;
+      update((s) => ({ ...s, accounts: s.accounts.map((a) => (a.id === id ? { ...a, label: l } : a)) }));
+    },
+
+    async remove(id) {
+      const { busy, active, studio } = get();
+      if (busy[id] || active === id || studio === id) {
+        Alert.alert(BUSY_MSG);
+        return;
+      }
+      set((s) => ({ queue: s.queue.filter((q) => q !== id) }));
+      update((s) => {
+        const data = { ...s.data };
+        delete data[id];
+        return { ...s, accounts: s.accounts.filter((a) => a.id !== id), data };
+      });
+      await removeStore(id);
+    },
+
+    openStudio(id) {
+      const { busy, active, queue, studio } = get();
+      if (busy[id] || active === id || queue.includes(id)) {
+        Alert.alert(BUSY_MSG);
+        return;
+      }
+      if (studio) return;
+      setBusy(id, 'Đang mở TikTok Studio – bấm Xong khi xong');
+      set({ studio: id });
+    },
+
+    async closeStudio(onStudio) {
+      const id = get().studio;
+      if (!id) return;
+      set({ studio: null });
+      setBusy(id, null);
+      const loggedIn = onStudio || (await hasSession(id));
+      update((s) => ({
+        ...s,
+        accounts: s.accounts.map((a) =>
+          a.id !== id
+            ? a
+            : loggedIn
+              ? { ...a, status: 'ok' as const, lastError: undefined }
+              : { ...a, status: a.status === 'new' ? ('new' as const) : ('expired' as const) },
+        ),
+      }));
+      // Vừa đăng nhập xong → đọc số liệu luôn; rồi chạy tiếp các tài khoản đang chờ
+      if (loggedIn) get().refresh(id);
+      pump();
+    },
+
+    refresh(id) {
+      const { busy, studio, queue, active } = get();
+      const acc = account(id);
+      if (!acc || acc.status === 'new' || busy[id] || studio === id || active === id || queue.includes(id)) return;
+      setBusy(id, 'Đang chờ…');
+      set((s) => ({ queue: [...s.queue, id] }));
+      pump();
+    },
+
+    refreshAll(onlyStale = false) {
+      const now = Date.now();
+      (get().state?.accounts ?? [])
+        .filter((a) => a.status !== 'new' && (!onlyStale || (a.status === 'ok' && now - (a.lastRefreshAt ?? 0) > STALE_MS)))
+        .forEach((a) => get().refresh(a.id));
+    },
+
+    setMonth: (month) => set({ month }),
+
+    setStep(id, text) {
+      if (get().active === id && text) setBusy(id, text);
+    },
+
+    async finishRefresh(id, r) {
+      if (get().active !== id) return;
+      set({ active: null });
+      if (r.kind === 'ok') {
+        apply(id, r.parsed);
+        const avatarUrl = pickAvatar(r.parsed, r.avatarUrls);
+        if (avatarUrl) updateAvatar(id, avatarUrl);
+        else if (r.parsed.avatarUri) clearWrongAvatar(id, r.parsed.avatarUri);
+      } else if (r.kind === 'expired') {
+        setStatus(id, 'expired', EXPIRED);
+      } else {
+        setStatus(id, 'error', r.message);
+      }
+      setBusy(id, null);
+      pump();
+    },
+  };
+});
+
+// Bản dev: truy cập store từ debugger (Hermes CDP) để kiểm tra làm mới / avatar
+if (__DEV__) (globalThis as Record<string, unknown>).__tt = useTiktok;

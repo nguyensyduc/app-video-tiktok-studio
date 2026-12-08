@@ -12,18 +12,84 @@
 /** API cần đọc (khớp với parsers.ts) */
 const WANT = String.raw`/(m10n_center/(reward_analytics|reward_analytics_per_post|all_programs)|data/insight/?|tiktokstudio/api/web/user)$`;
 
+/** Request theo dõi/báo lỗi của trang – giống BLOCKED_URLS ở bản desktop (main/tiktok/session.ts) */
+const NOISE_HOST = String.raw`(^|\.)(mon[^.]*\.byteoversea\.com|mcs[^.]*\.tiktokw\.us|mcs[^.]*\.tiktokv\.com)$`;
+const NOISE_PATH = String.raw`/web/report|/monitor_browser/`;
+
+/**
+ * Chỉ dùng cho WebView ẩn (chèn TRƯỚC HOOK_SCRIPT): bản desktop chặn ảnh/video/request theo dõi qua CDP để
+ * trang tải nhanh; WKWebView không có CDP nên làm bằng JS trước khi trang chạy:
+ *  - <img>/<video>/<source>: giữ link ở data-tt-src / data-tt-srcset thay vì src → không tải ảnh, video.
+ *    Đọc lại .src vẫn ra link gốc (ENRICH_SCRIPT lấy avatar từ đó).
+ *  - fetch / XHR / sendBeacon tới máy chủ theo dõi: trả "{}" ngay, không gửi đi.
+ * Không có dòng "true;" ở cuối vì luôn được nối trước HOOK_SCRIPT.
+ */
+export const LITE_SCRIPT = `(function () {
+  if (window.__ttLite) return;
+  window.__ttLite = true;
+  var NOISE_HOST = new RegExp(${JSON.stringify(NOISE_HOST)});
+  var NOISE_PATH = new RegExp(${JSON.stringify(NOISE_PATH)});
+  var noise = function (url) {
+    try { var u = new URL(url, location.href); return NOISE_HOST.test(u.hostname) || NOISE_PATH.test(u.pathname); }
+    catch (e) { return false; }
+  };
+
+  var setAttr = Element.prototype.setAttribute;
+  var getAttr = Element.prototype.getAttribute;
+  var MEDIA = [window.HTMLImageElement, window.HTMLSourceElement, window.HTMLMediaElement].filter(Boolean);
+  var isMedia = function (el) { for (var i = 0; i < MEDIA.length; i++) if (el instanceof MEDIA[i]) return true; return false; };
+  Element.prototype.setAttribute = function (name, value) {
+    var n = String(name).toLowerCase();
+    if ((n === 'src' || n === 'srcset') && isMedia(this)) return setAttr.call(this, 'data-tt-' + n, value);
+    return setAttr.apply(this, arguments);
+  };
+  MEDIA.forEach(function (C) {
+    ['src', 'srcset'].forEach(function (p) {
+      var d = Object.getOwnPropertyDescriptor(C.prototype, p);
+      if (!d || !d.get || !d.set || !d.configurable) return;
+      Object.defineProperty(C.prototype, p, {
+        configurable: true,
+        enumerable: d.enumerable,
+        get: function () { var v = getAttr.call(this, 'data-tt-' + p); return v != null ? v : d.get.call(this); },
+        set: function (v) { setAttr.call(this, 'data-tt-' + p, v); },
+      });
+    });
+  });
+
+  var origFetch = window.fetch;
+  if (origFetch) {
+    window.fetch = function (input) {
+      var url = typeof input === 'string' ? input : (input && input.url) || String(input || '');
+      if (noise(url)) return Promise.resolve(new Response('{}', { status: 200, headers: { 'Content-Type': 'application/json' } }));
+      return origFetch.apply(this, arguments);
+    };
+  }
+  var open = XMLHttpRequest.prototype.open;
+  XMLHttpRequest.prototype.open = function (method, url) {
+    if (noise(url)) { arguments[0] = 'GET'; arguments[1] = 'data:application/json,%7B%7D'; }
+    return open.apply(this, arguments);
+  };
+  if (navigator.sendBeacon) {
+    var beacon = navigator.sendBeacon;
+    navigator.sendBeacon = function (url) { return noise(url) ? true : beacon.apply(navigator, arguments); };
+  }
+})();
+`;
+
 export const HOOK_SCRIPT = `(function () {
   if (window.__ttHook) return;
   window.__ttHook = true;
+  window.__ttPending = 0;
   var WANT = new RegExp(${JSON.stringify(WANT)});
   var post = function (msg) { try { window.ReactNativeWebView.postMessage(JSON.stringify(msg)); } catch (e) {} };
   var want = function (url) {
     try { var u = new URL(url, location.href); return u.hostname.slice(-10) === 'tiktok.com' && WANT.test(u.pathname) ? u.href : null; }
     catch (e) { return null; }
   };
+  // Gửi nguyên chuỗi JSON (không parse + stringify lại trong trang: body có thể tới vài MB, chặn luồng chính của trang)
   var send = function (url, text) {
-    if (!text || text.length > 4000000) return;
-    try { post({ type: 'resp', url: url, body: JSON.parse(text) }); } catch (e) {}
+    if (!text || text.length > 4000000 || !/^\\s*\\{/.test(text)) return;
+    try { window.ReactNativeWebView.postMessage('{"type":"resp","url":' + JSON.stringify(url) + ',"body":' + text + '}'); } catch (e) {}
   };
   var origFetch = window.fetch;
   if (origFetch) {
@@ -31,7 +97,13 @@ export const HOOK_SCRIPT = `(function () {
       var url = typeof input === 'string' ? input : (input && input.url) || '';
       var p = origFetch.apply(this, arguments);
       var abs = want(url);
-      if (abs) p.then(function (res) { res.clone().text().then(function (t) { send(abs, t); }, function () {}); }, function () {});
+      if (abs) {
+        // __ttPending: ENRICH_SCRIPT chờ về 0 rồi mới báo xong → app không phải chờ cố định
+        window.__ttPending++;
+        p.then(function (res) { return res.clone().text().then(function (t) { send(abs, t); }); })
+          .catch(function () {})
+          .then(function () { window.__ttPending--; });
+      }
       return p;
     };
   }
@@ -90,9 +162,21 @@ export const ENRICH_SCRIPT = `(async () => {
     }
     return loaded;
   })().catch(() => 0);
-  const avatar = [...document.querySelectorAll('img')].map((i) => i.currentSrc || i.src).find((s) => /-avt-/.test(s)) || null;
+  // Mọi link avatar trên trang (src, srcset; ảnh bị LITE_SCRIPT chặn thì link nằm ở data-tt-*). App chọn link khớp mã
+  // avatar của chính kênh (API user) – trang có thể có avatar người khác (thông báo, bình luận…).
+  const avatars = [];
+  for (const i of document.querySelectorAll('img')) {
+    const set = i.getAttribute('data-tt-srcset') || i.getAttribute('srcset') || '';
+    for (const u of [i.currentSrc, i.getAttribute('data-tt-src'), i.getAttribute('src'), ...set.split(',').map((x) => x.trim().split(/\\s+/)[0])]) {
+      if (u && /-avt-/.test(u) && /^https:/.test(u) && !avatars.includes(u) && avatars.length < 30) avatars.push(u);
+    }
+  }
+  const avatar = avatars[0] || null;
   const [okInsight, postPages] = await Promise.all([insight, posts]);
-  window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'enrich', result: { okInsight, postPages, avatar } }));
+  // Đợi HOOK_SCRIPT gửi xong các response vừa tải (tối đa 3s)
+  const t0 = Date.now();
+  while ((window.__ttPending || 0) > 0 && Date.now() - t0 < 3000) await new Promise((r) => setTimeout(r, 50));
+  window.ReactNativeWebView.postMessage(JSON.stringify({ type: 'enrich', result: { okInsight, postPages, avatar, avatars } }));
 })();
 true;`;
 

@@ -118,6 +118,10 @@ export interface ParsedStudio {
   program?: Omit<ProgramStatus, 'checkedAt'>;
   username?: string;
   nickname?: string;
+  /** Mã ảnh avatar của chính kênh (API user), vd. "tos-maliva-avt-0068/abc…" – để chọn đúng ảnh trên trang */
+  avatarUri?: string;
+  /** Link avatar đầy đủ (đã ký) nếu API có trả */
+  avatarUrl?: string;
 }
 
 export interface TiktokEvent {

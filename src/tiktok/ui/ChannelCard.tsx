@@ -185,7 +185,7 @@ export function ChannelCard({
             label="↻ Làm mới"
             onPress={() => refresh(account.id)}
           />
-          <Btn small kind="danger" disabled={!!busy} label="✕" accessibilityLabel="Xoá tài khoản" onPress={confirmRemove} />
+          <Btn small kind="danger" disabled={!!busy} label="Xoá" accessibilityLabel="Xoá tài khoản" onPress={confirmRemove} />
         </View>
       </View>
 

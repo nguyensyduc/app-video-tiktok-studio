@@ -1,5 +1,5 @@
 import React from 'react';
-import { ActivityIndicator, Alert, Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import type { ChannelStats, TiktokAccount } from '../../core';
 import { money } from '../format';
 import { useTiktok } from '../store';
@@ -20,8 +20,8 @@ export function Avatar({ account, size = 36 }: { account: TiktokAccount; size?: 
 }
 
 /**
- * Một dòng gọn trong danh sách: tên, tiền 5 ngày, tiền tháng, nút làm mới / đăng nhập lại / xoá.
- * Chạm vào dòng để mở màn chi tiết (ChannelCard).
+ * Một dòng gọn trong danh sách: tên, tiền 5 ngày, tiền tháng, nút làm mới / đăng nhập lại.
+ * Chạm vào dòng để mở màn chi tiết (ChannelCard) – xoá tài khoản ở đó.
  */
 export function ChannelRow({
   account,
@@ -35,17 +35,11 @@ export function ChannelRow({
   onOpen: () => void;
 }) {
   const busy = useTiktok((st) => st.busy[account.id]);
-  const { openStudio, refresh, remove } = useTiktok.getState();
+  const { openStudio, refresh } = useTiktok.getState();
   const cur = stats.currency;
   const refreshed = !!account.lastRefreshAt;
   const needLogin = account.status === 'new' || account.status === 'expired';
   const dot = DOT[account.status];
-
-  const confirmRemove = () =>
-    Alert.alert('Xoá tài khoản', `Xoá "${account.label}"? Đăng nhập và số liệu đã lưu của tài khoản này sẽ bị xoá khỏi máy.`, [
-      { text: 'Huỷ', style: 'cancel' },
-      { text: 'Xoá', style: 'destructive', onPress: () => remove(account.id) },
-    ]);
 
   // Hết phiên / chưa đăng nhập đã có nút "Đăng nhập (lại)" và chấm màu → chỉ ghi chú khi đang chạy hoặc lỗi
   const note = busy ?? (account.status === 'error' ? account.lastError : undefined);
@@ -105,14 +99,6 @@ export function ChannelRow({
             <Text style={s.icon}>↻</Text>
           </Pressable>
         )}
-        <Pressable
-          style={({ pressed }) => [s.iconBtn, pressed && s.pressedBtn, !!busy && s.off]}
-          disabled={!!busy}
-          onPress={confirmRemove}
-          accessibilityLabel="Xoá tài khoản"
-          hitSlop={4}>
-          <Text style={[s.icon, s.danger]}>✕</Text>
-        </Pressable>
       </View>
     </Pressable>
   );
@@ -158,7 +144,6 @@ const s = StyleSheet.create({
   },
   pressedBtn: { backgroundColor: C.bg4 },
   icon: { color: C.text, fontSize: 16 },
-  danger: { color: C.err, fontSize: 14 },
   loginBtn: { height: 34, paddingHorizontal: 10, borderRadius: 7, backgroundColor: C.accent, justifyContent: 'center' },
   loginText: { color: '#fff', fontSize: 12.5, fontWeight: '600' },
   off: { opacity: 0.45 },

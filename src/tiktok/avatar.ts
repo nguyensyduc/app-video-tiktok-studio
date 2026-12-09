@@ -36,24 +36,25 @@ export function pickAvatar(parsed: Pick<ParsedStudio, 'avatarUri' | 'avatarUrl'>
 /** Mã ảnh = đoạn cuối của đường dẫn: API và trang có thể để cùng ảnh ở thư mục CDN khác nhau */
 export const imageIdOf = (uriOrKey: string) => uriOrKey.split('/').filter(Boolean).pop() ?? '';
 
-type NativeAvatar = { fetchAvatar?: (url: string) => Promise<string | null> };
+type NativeAvatar = { fetchAvatar?: (url: string, storeId: string) => Promise<string | null> };
 const N: NativeAvatar | undefined = NativeModules.TTDataStore;
 
 /**
  * Tải avatar → data URL JPEG 96×96 để lưu cùng tài khoản (giống downloadAvatar ở bản desktop).
  * Link ký có hạn nên không dùng thẳng trong <Image>. Native (TTDataStore.fetchAvatar) đọc được mọi định dạng
- * (WebP, PNG, JPEG) và thu nhỏ; thiếu module native thì chỉ nhận JPEG nhỏ.
+ * (WebP, PNG, JPEG) và thu nhỏ, và tải qua proxy của kho `storeId` (nếu có); thiếu module native thì chỉ nhận JPEG nhỏ.
  */
-export async function downloadAvatar(url: string): Promise<string | undefined> {
+export async function downloadAvatar(url: string, storeId = '', viaProxy = false): Promise<string | undefined> {
   if (!isTiktokCdn(url)) return undefined;
   if (N?.fetchAvatar) {
     try {
-      const data = await N.fetchAvatar(url);
+      const data = await N.fetchAvatar(url, storeId);
       return typeof data === 'string' && data.startsWith('data:image/jpeg;base64,') ? data : undefined;
     } catch {
       return undefined;
     }
   }
+  if (viaProxy) return undefined; // fetch của JS không đi qua proxy → không tải, tránh lộ IP thật
   const ctrl = new AbortController();
   const t = setTimeout(() => ctrl.abort(), 10_000);
   try {

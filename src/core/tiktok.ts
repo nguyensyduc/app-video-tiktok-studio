@@ -25,6 +25,8 @@ export const TiktokAccountSchema = z.object({
   avatar: z.string().max(200_000).regex(/^data:image\/jpeg;base64,/).optional(),
   /** Mã ảnh avatar (phần URI trước "~") – chỉ tải lại khi avatar đổi */
   avatarKey: z.string().max(300).optional(),
+  /** Proxy tài khoản này dùng (TiktokProxy.id). Không có → mạng trực tiếp. */
+  proxyId: TiktokIdSchema.optional(),
 });
 export type TiktokAccount = z.infer<typeof TiktokAccountSchema>;
 
@@ -90,10 +92,39 @@ export const ChannelDataSchema = z.object({
 });
 export type ChannelData = z.infer<typeof ChannelDataSchema>;
 
+/** Kết quả lần "Phát hiện proxy" gần nhất (mở trang xem IP qua đúng WebView có proxy) */
+export const ProxyCheckSchema = z.object({
+  ok: z.boolean(),
+  at: z.number(),
+  ms: z.number().optional(),
+  ip: z.string().max(64).optional(),
+  /** Mã nước 2 chữ, vd. "VN" */
+  country: z.string().max(8).optional(),
+  city: z.string().max(80).optional(),
+  org: z.string().max(120).optional(),
+  error: z.string().max(300).optional(),
+});
+export type ProxyCheck = z.infer<typeof ProxyCheckSchema>;
+
+/** Proxy để đăng nhập / làm mới tài khoản qua IP riêng. Mật khẩu nằm trong Keychain, không lưu ở đây. */
+export const TiktokProxySchema = z.object({
+  id: TiktokIdSchema,
+  type: z.enum(['http', 'socks5']).default('http'),
+  host: z.string().min(1).max(253),
+  port: z.number().int().min(1).max(65535),
+  username: z.string().max(200).optional(),
+  hasPassword: z.boolean().default(false),
+  /** Tên gợi nhớ (không bắt buộc) */
+  label: z.string().max(80).optional(),
+  check: ProxyCheckSchema.optional(),
+});
+export type TiktokProxy = z.infer<typeof TiktokProxySchema>;
+
 export const TiktokStateSchema = z.object({
   version: z.literal(1).default(1),
   debugCapture: z.boolean().default(false),
   accounts: z.array(TiktokAccountSchema).max(50).default([]),
+  proxies: z.array(TiktokProxySchema).max(50).default([]),
   data: z.record(TiktokIdSchema, ChannelDataSchema).default({}),
 });
 export type TiktokState = z.infer<typeof TiktokStateSchema>;

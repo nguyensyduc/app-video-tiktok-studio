@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useState } from 'react';
-import { ActivityIndicator, AppState, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Alert, AppState, Pressable, RefreshControl, ScrollView, StyleSheet, Text, View } from 'react-native';
 import { computeStats } from '../../core';
 import { compactNumber, money } from '../format';
 import { LoginModal } from '../LoginModal';
@@ -9,6 +9,8 @@ import { StudioRefresher } from '../StudioRefresher';
 import { ChannelDetail } from './ChannelDetail';
 import { ChannelRow } from './ChannelRow';
 import { MonthPicker, monthLabelOf } from './MonthPicker';
+import { ProxyForm } from './ProxyForm';
+import { ProxyGroup } from './ProxyGroup';
 import { Btn, C, RADIUS, ui } from './theme';
 
 /**
@@ -22,6 +24,8 @@ export function ChannelsScreen() {
   const { load, add, refreshAll } = useTiktok.getState();
   /** Tài khoản đang mở màn chi tiết */
   const [openId, setOpenId] = useState<string | null>(null);
+  /** Form proxy: 'new' = thêm, mã proxy = sửa, null = đóng */
+  const [proxyForm, setProxyForm] = useState<string | null>(null);
   // Cập nhật "x phút trước" và mốc 0h mỗi phút
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
@@ -29,20 +33,20 @@ export function ChannelsScreen() {
     return () => clearInterval(t);
   }, []);
 
-  // Mở app: hiện ngay số liệu đã lưu rồi tự làm mới mọi tài khoản đã đăng nhập.
-  // Quay lại từ nền: chỉ làm mới tài khoản có dữ liệu cũ hơn 30 phút (như khi mở tab ở bản desktop).
+  // Mở app / quay lại từ nền: chỉ hiện số liệu đã lưu, KHÔNG tự gọi TikTok.
+  // Làm mới khi người dùng bấm "Làm mới tất cả", kéo xuống, hoặc ↻ ở từng kênh (3 kênh cùng lúc).
   useEffect(() => {
-    load().then(() => refreshAll());
+    load();
     const sub = AppState.addEventListener('change', (st) => {
-      if (st === 'active') {
-        setNow(Date.now());
-        refreshAll(true);
-      }
+      if (st === 'active') setNow(Date.now());
     });
     return () => sub.remove();
-  }, [load, refreshAll]);
+  }, [load]);
 
   const accounts = useMemo(() => state?.accounts ?? [], [state?.accounts]);
+  const proxies = useMemo(() => state?.proxies ?? [], [state?.proxies]);
+  /** Tài khoản không dùng proxy (hoặc proxy không còn) */
+  const direct = useMemo(() => accounts.filter((a) => !a.proxyId || !proxies.some((p) => p.id === a.proxyId)), [accounts, proxies]);
   const stats = useMemo(
     () => Object.fromEntries(accounts.map((a) => [a.id, computeStats(state?.data[a.id], month, now)])),
     [accounts, state?.data, month, now],
@@ -71,6 +75,17 @@ export function ChannelsScreen() {
   }
 
   const opened = accounts.find((a) => a.id === openId);
+  const editingProxy = proxyForm && proxyForm !== 'new' ? proxies.find((p) => p.id === proxyForm) : undefined;
+  const openAddProxy = () => {
+    if (!multiAccountSupported) {
+      Alert.alert('Cần iOS 17 trở lên', 'Proxy riêng cho từng tài khoản cần iOS 17 trở lên.');
+      return;
+    }
+    setProxyForm('new');
+  };
+  const row = (a: (typeof accounts)[number]) => (
+    <ChannelRow key={a.id} account={a} stats={stats[a.id]} monthLabel={monthLabel} onOpen={() => setOpenId(a.id)} />
+  );
 
   return (
     <>
@@ -91,7 +106,7 @@ export function ChannelsScreen() {
             disabled={!accounts.some((a) => a.status !== 'new')}
             onPress={() => refreshAll()}
           />
-          <Btn small kind="primary" label="+ Thêm" accessibilityLabel="Thêm tài khoản" onPress={add} />
+          <Btn small kind="primary" label="+ Proxy" accessibilityLabel="Thêm proxy" onPress={openAddProxy} />
         </View>
 
         {accounts.length > 0 && (
@@ -127,20 +142,33 @@ export function ChannelsScreen() {
           </View>
         )}
 
-        {accounts.length === 0 ? (
+        {accounts.length === 0 && proxies.length === 0 ? (
           <View style={s.empty}>
-            <Text style={s.emptyTitle}>Chưa có tài khoản nào.</Text>
+            <Text style={s.emptyTitle}>Chưa có proxy hay tài khoản nào.</Text>
             <Text style={[ui.hint, s.center]}>
-              Bấm Thêm tài khoản, đăng nhập TikTok (nên dùng mã QR) rồi bấm Xong. App tự đọc số liệu từ trang Monetization của
-              TikTok Studio; lần sau chỉ cần bấm Làm mới.
+              Bấm Thêm proxy, nhập proxy rồi bấm Phát hiện proxy để kiểm tra. Lưu xong, bấm "+ Tài khoản" ở proxy đó để đăng
+              nhập TikTok (nên dùng mã QR) qua IP của proxy. App tự đọc số liệu từ trang Monetization của TikTok Studio.
             </Text>
-            <Btn kind="primary" label="+ Thêm tài khoản" onPress={add} style={s.emptyBtn} />
+            <Btn kind="primary" label="+ Thêm proxy" onPress={openAddProxy} style={s.emptyBtn} />
+            <Pressable onPress={() => add()} hitSlop={8} accessibilityRole="button">
+              <Text style={s.link}>Thêm tài khoản không dùng proxy</Text>
+            </Pressable>
           </View>
         ) : (
-          <View style={s.list}>
-            {accounts.map((a) => (
-              <ChannelRow key={a.id} account={a} stats={stats[a.id]} monthLabel={monthLabel} onOpen={() => setOpenId(a.id)} />
-            ))}
+          <View style={s.groups}>
+            {proxies.map((p) => {
+              const list = accounts.filter((a) => a.proxyId === p.id);
+              return (
+                <ProxyGroup key={p.id} proxy={p} count={list.length} now={now} onEdit={() => setProxyForm(p.id)}>
+                  {list.map(row)}
+                </ProxyGroup>
+              );
+            })}
+            {direct.length > 0 && (
+              <ProxyGroup count={direct.length} now={now}>
+                {direct.map(row)}
+              </ProxyGroup>
+            )}
           </View>
         )}
 
@@ -158,24 +186,49 @@ export function ChannelsScreen() {
         now={now}
         onClose={() => setOpenId(null)}
       />
+      <ProxyForm
+        visible={!!proxyForm && (proxyForm === 'new' || !!editingProxy)}
+        proxy={editingProxy}
+        onClose={() => setProxyForm(null)}
+        onAddDirect={() => {
+          setProxyForm(null);
+          // Đợi form đóng hẳn rồi mới mở cửa sổ đăng nhập (iOS không mở 2 modal cùng lúc)
+          setTimeout(() => add(), 600);
+        }}
+        onSaved={(id, isNew) => {
+          setProxyForm(null);
+          if (!isNew) return;
+          setTimeout(
+            () =>
+              Alert.alert('Đã thêm proxy', 'Đăng nhập tài khoản TikTok qua proxy này ngay?', [
+                { text: 'Để sau', style: 'cancel' },
+                { text: 'Thêm tài khoản', onPress: () => add(id) },
+              ]),
+            600,
+          );
+        }}
+      />
       <RefreshHost />
       <StudioHost />
     </>
   );
 }
 
-/** WebView ẩn đọc số liệu cho tài khoản đang đến lượt trong hàng đợi */
+/** WebView ẩn đọc số liệu cho các tài khoản đang làm mới (tối đa MAX_PARALLEL cùng lúc) */
 function RefreshHost() {
   const active = useTiktok((s) => s.active);
-  if (!active) return null;
   const { finishRefresh, setStep } = useTiktok.getState();
   return (
-    <StudioRefresher
-      key={active}
-      dataStoreId={storeIdOf(active)}
-      onDone={(r) => finishRefresh(active, r)}
-      onStep={(t) => setStep(active, t)}
-    />
+    <>
+      {active.map((id) => (
+        <StudioRefresher
+          key={id}
+          dataStoreId={storeIdOf(id)}
+          onDone={(r) => finishRefresh(id, r)}
+          onStep={(t) => setStep(id, t)}
+        />
+      ))}
+    </>
   );
 }
 
@@ -214,7 +267,8 @@ const s = StyleSheet.create({
   },
   sumItem: { width: '50%', paddingRight: 8, gap: 2 },
   sumValue: { color: C.text, fontSize: 17, fontWeight: '700', fontVariant: ['tabular-nums'] },
-  list: { gap: 8 },
+  groups: { gap: 14 },
+  link: { color: C.text2, fontSize: 13, textDecorationLine: 'underline', marginTop: 4 },
   empty: {
     alignItems: 'center',
     gap: 8,

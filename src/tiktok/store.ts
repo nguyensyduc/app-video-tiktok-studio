@@ -1,9 +1,19 @@
 import AsyncStorage from '@react-native-async-storage/async-storage';
 import { Alert } from 'react-native';
 import { create } from 'zustand';
-import { ChannelDataSchema, mergeParsed, monthKey, TiktokStateSchema, type ParsedStudio, type TiktokState } from '../core';
+import {
+  ChannelDataSchema,
+  mergeParsed,
+  monthKey,
+  TiktokStateSchema,
+  type ParsedStudio,
+  type ProxyCheck,
+  type TiktokProxy,
+  type TiktokState,
+} from '../core';
 import { avatarKeyOf, downloadAvatar, imageIdOf, pickAvatar } from './avatar';
-import { hasSession, multiAccountSupported, removeStore } from './native';
+import { applyProxy, hasSession, multiAccountSupported, removeStore, setProxyPassword, storeIdOf } from './native';
+import { nativeConfigOf } from './proxy';
 import type { RefreshResult } from './StudioRefresher';
 
 /**
@@ -12,8 +22,8 @@ import type { RefreshResult } from './StudioRefresher';
  * WebView riêng của từng tài khoản, xem native.ts).
  */
 
-/** Khi app quay lại từ nền: tự làm mới tài khoản có dữ liệu cũ hơn mốc này */
-export const STALE_MS = 30 * 60_000;
+/** Số tài khoản làm mới cùng lúc (mỗi WebView Studio tốn vài trăm MB RAM) */
+export const MAX_PARALLEL = 3;
 
 const KEY = 'tiktok:state:v1';
 /** Bản thử nghiệm 1 tài khoản trước đây */
@@ -32,26 +42,34 @@ interface TiktokStore {
   month: string;
   /** accountId → mô tả việc đang làm (đang chờ / đang mở Studio / đang đọc trang…) */
   busy: Record<string, string>;
-  /** Tài khoản đang có WebView ẩn làm mới. Mỗi lúc một tài khoản: mỗi WebView Studio tốn vài trăm MB RAM. */
-  active: string | null;
+  /** Tài khoản đang có WebView ẩn làm mới – tối đa MAX_PARALLEL cùng lúc */
+  active: string[];
   queue: string[];
   /** Tài khoản đang mở cửa sổ Studio (đăng nhập / xem trực tiếp) */
   studio: string | null;
   load(): Promise<void>;
-  add(): void;
+  /** Thêm tài khoản (dùng proxy proxyId, hoặc mạng trực tiếp) rồi mở cửa sổ đăng nhập */
+  add(proxyId?: string): void;
+  /** Thêm / sửa proxy. password: undefined → giữ mật khẩu cũ. Trả mã proxy, hoặc ném lỗi. */
+  saveProxy(p: Omit<TiktokProxy, 'hasPassword'>, password: string | undefined): Promise<string>;
+  removeProxy(id: string): void;
+  setProxyCheck(id: string, check: ProxyCheck): void;
   rename(id: string, label: string): void;
   remove(id: string): Promise<void>;
   openStudio(id: string): void;
   /** onStudio: lúc đóng, cửa sổ đang ở trang TikTok Studio (đã đăng nhập) */
   closeStudio(onStudio: boolean): Promise<void>;
   refresh(id: string): void;
-  refreshAll(onlyStale?: boolean): void;
+  /** Làm mới mọi tài khoản đã đăng nhập (chỉ khi người dùng bấm – mở app chỉ hiện số liệu đã lưu) */
+  refreshAll(): void;
   setMonth(m: string): void;
   /** StudioRefresher báo đang làm bước nào */
   setStep(id: string, text: string): void;
   /** StudioRefresher xong (gọi đúng một lần cho mỗi lần làm mới) */
   finishRefresh(id: string, r: RefreshResult): Promise<void>;
 }
+
+export { newId };
 
 export const useTiktok = create<TiktokStore>((set, get) => {
   let writing: Promise<unknown> = Promise.resolve();
@@ -79,6 +97,23 @@ export const useTiktok = create<TiktokStore>((set, get) => {
     });
 
   const account = (id: string) => get().state?.accounts.find((a) => a.id === id);
+
+  /**
+   * Gắn proxy của tài khoản vào kho WebView của nó (hoặc gỡ proxy nếu dùng mạng trực tiếp).
+   * Trả lỗi (chuỗi) nếu không gắn được – khi đó KHÔNG mở WebView, tránh vào TikTok bằng IP thật.
+   */
+  const prepareNetwork = async (id: string): Promise<string | null> => {
+    const acc = account(id);
+    if (!acc) return 'Không thấy tài khoản';
+    const proxy = acc.proxyId ? get().state?.proxies.find((p) => p.id === acc.proxyId) : undefined;
+    if (acc.proxyId && !proxy) return 'Proxy của tài khoản này đã bị xoá – xoá tài khoản rồi thêm lại với proxy khác';
+    try {
+      await applyProxy(storeIdOf(id), proxy ? nativeConfigOf(proxy) : null);
+      return null;
+    } catch (e) {
+      return `Không gắn được proxy: ${e instanceof Error ? e.message : String(e)}`;
+    }
+  };
 
   const setStatus = (id: string, status: 'expired' | 'error', lastError: string) =>
     update((s) => ({
@@ -113,7 +148,7 @@ export const useTiktok = create<TiktokStore>((set, get) => {
     const key = avatarKeyOf(url);
     const acc = account(id);
     if (!acc || (acc.avatarKey === key && acc.avatar)) return;
-    const data = await downloadAvatar(url);
+    const data = await downloadAvatar(url, storeIdOf(id), !!acc.proxyId);
     if (data) update((s) => ({ ...s, accounts: s.accounts.map((a) => (a.id === id ? { ...a, avatar: data, avatarKey: key } : a)) }));
   };
 
@@ -127,14 +162,12 @@ export const useTiktok = create<TiktokStore>((set, get) => {
     }));
   };
 
-  /** Lấy tài khoản tiếp theo trong hàng đợi: kiểm tra cookie rồi giao cho StudioRefresher (RefreshHost) */
-  let pumping = false;
-  const pump = async () => {
-    if (pumping || get().active || get().studio) return;
-    const id = get().queue[0];
-    if (!id) return;
-    pumping = true;
-    set((s) => ({ queue: s.queue.slice(1) }));
+  /** Tài khoản đang gắn proxy, sắp vào `active` (tính vào giới hạn MAX_PARALLEL) */
+  const starting = new Set<string>();
+
+  /** Một tài khoản lấy từ hàng đợi: gắn proxy rồi giao cho StudioRefresher (RefreshHost) */
+  const start = async (id: string) => {
+    starting.add(id);
     try {
       if (!account(id)) {
         setBusy(id, null);
@@ -142,11 +175,27 @@ export const useTiktok = create<TiktokStore>((set, get) => {
       }
       // Không kiểm tra cookie trước: kho WebView chưa được WebView nào mở (vd. vừa mở app) thì iOS trả danh sách
       // cookie rỗng → báo nhầm "hết phiên". StudioRefresher tự báo 'expired' khi trang chuyển sang đăng nhập.
+      setBusy(id, 'Đang gắn proxy…');
+      const err = await prepareNetwork(id);
+      if (err) {
+        setStatus(id, 'error', err);
+        setBusy(id, null);
+        return;
+      }
       setBusy(id, 'Đang mở trang Monetization…');
-      set({ active: id });
+      set((s) => ({ active: [...s.active, id] }));
     } finally {
-      pumping = false;
-      if (!get().active) pump();
+      starting.delete(id);
+      pump();
+    }
+  };
+
+  /** Lấp chỗ trống: chạy đồng thời tối đa MAX_PARALLEL tài khoản. Dừng nhận thêm khi đang mở cửa sổ Studio. */
+  const pump = () => {
+    while (!get().studio && get().queue.length > 0 && get().active.length + starting.size < MAX_PARALLEL) {
+      const id = get().queue[0];
+      set((s) => ({ queue: s.queue.slice(1) }));
+      start(id);
     }
   };
 
@@ -184,7 +233,7 @@ export const useTiktok = create<TiktokStore>((set, get) => {
     state: null,
     month: monthKey(),
     busy: {},
-    active: null,
+    active: [],
     queue: [],
     studio: null,
 
@@ -209,7 +258,7 @@ export const useTiktok = create<TiktokStore>((set, get) => {
       set({ state: state ?? TiktokStateSchema.parse({}) });
     },
 
-    add() {
+    add(proxyId) {
       const accounts = get().state?.accounts ?? [];
       if (!multiAccountSupported && accounts.length >= 1) {
         Alert.alert(
@@ -221,10 +270,40 @@ export const useTiktok = create<TiktokStore>((set, get) => {
       const id = newId();
       update((s) => ({
         ...s,
-        accounts: [...s.accounts, { id, label: `Kênh ${s.accounts.length + 1}`, status: 'new' as const, pages: [] }],
+        accounts: [...s.accounts, { id, label: `Kênh ${s.accounts.length + 1}`, status: 'new' as const, pages: [], proxyId }],
       }));
       // Trên điện thoại: thêm xong mở luôn cửa sổ đăng nhập
       get().openStudio(id);
+    },
+
+    async saveProxy(p, password) {
+      if (!multiAccountSupported) throw new Error('Proxy cho từng tài khoản cần iOS 17 trở lên');
+      const old = get().state?.proxies.find((x) => x.id === p.id);
+      if (!old && (get().state?.proxies.length ?? 0) >= 50) throw new Error('Tối đa 50 proxy');
+      // Không có tài khoản ủy quyền thì không cần mật khẩu
+      const pass = p.username ? password : '';
+      if (pass !== undefined) await setProxyPassword(p.id, pass);
+      const hasPassword = pass === undefined ? !!old?.hasPassword : pass.length > 0;
+      const next: TiktokProxy = { ...p, hasPassword };
+      update((s) => ({
+        ...s,
+        proxies: old ? s.proxies.map((x) => (x.id === p.id ? next : x)) : [...s.proxies, next],
+      }));
+      return p.id;
+    },
+
+    removeProxy(id) {
+      const used = (get().state?.accounts ?? []).filter((a) => a.proxyId === id);
+      if (used.length) {
+        Alert.alert('Proxy đang được dùng', `Proxy này có ${used.length} tài khoản. Xoá các tài khoản đó trước rồi mới xoá proxy.`);
+        return;
+      }
+      update((s) => ({ ...s, proxies: s.proxies.filter((p) => p.id !== id) }));
+      setProxyPassword(id, '').catch(() => {});
+    },
+
+    setProxyCheck(id, check) {
+      update((s) => ({ ...s, proxies: s.proxies.map((p) => (p.id === id ? { ...p, check } : p)) }));
     },
 
     rename(id, label) {
@@ -235,7 +314,7 @@ export const useTiktok = create<TiktokStore>((set, get) => {
 
     async remove(id) {
       const { busy, active, studio } = get();
-      if (busy[id] || active === id || studio === id) {
+      if (busy[id] || active.includes(id) || studio === id) {
         Alert.alert(BUSY_MSG);
         return;
       }
@@ -250,13 +329,25 @@ export const useTiktok = create<TiktokStore>((set, get) => {
 
     openStudio(id) {
       const { busy, active, queue, studio } = get();
-      if (busy[id] || active === id || queue.includes(id)) {
+      if (busy[id] || active.includes(id) || queue.includes(id)) {
         Alert.alert(BUSY_MSG);
         return;
       }
       if (studio) return;
-      setBusy(id, 'Đang mở TikTok Studio – bấm Xong khi xong');
-      set({ studio: id });
+      setBusy(id, 'Đang gắn proxy…');
+      prepareNetwork(id).then((err) => {
+        if (err) {
+          setBusy(id, null);
+          Alert.alert('Không mở được TikTok Studio', err);
+          return;
+        }
+        if (get().studio) {
+          setBusy(id, null);
+          return;
+        }
+        setBusy(id, 'Đang mở TikTok Studio – bấm Xong khi xong');
+        set({ studio: id });
+      });
     },
 
     async closeStudio(onStudio) {
@@ -283,28 +374,25 @@ export const useTiktok = create<TiktokStore>((set, get) => {
     refresh(id) {
       const { busy, studio, queue, active } = get();
       const acc = account(id);
-      if (!acc || acc.status === 'new' || busy[id] || studio === id || active === id || queue.includes(id)) return;
+      if (!acc || acc.status === 'new' || busy[id] || studio === id || active.includes(id) || queue.includes(id)) return;
       setBusy(id, 'Đang chờ…');
       set((s) => ({ queue: [...s.queue, id] }));
       pump();
     },
 
-    refreshAll(onlyStale = false) {
-      const now = Date.now();
-      (get().state?.accounts ?? [])
-        .filter((a) => a.status !== 'new' && (!onlyStale || (a.status === 'ok' && now - (a.lastRefreshAt ?? 0) > STALE_MS)))
-        .forEach((a) => get().refresh(a.id));
+    refreshAll() {
+      (get().state?.accounts ?? []).filter((a) => a.status !== 'new').forEach((a) => get().refresh(a.id));
     },
 
     setMonth: (month) => set({ month }),
 
     setStep(id, text) {
-      if (get().active === id && text) setBusy(id, text);
+      if (get().active.includes(id) && text) setBusy(id, text);
     },
 
     async finishRefresh(id, r) {
-      if (get().active !== id) return;
-      set({ active: null });
+      if (!get().active.includes(id)) return;
+      set((s) => ({ active: s.active.filter((a) => a !== id) }));
       if (r.kind === 'ok') {
         apply(id, r.parsed);
         const avatarUrl = pickAvatar(r.parsed, r.avatarUrls);

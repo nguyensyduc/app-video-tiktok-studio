@@ -1,5 +1,6 @@
 import { NativeModules } from 'react-native';
 import type { ParsedStudio } from '../core';
+import { DESKTOP_UA } from './scripts';
 
 /** Mã ảnh avatar: đường dẫn trước "~" (phần sau là cỡ ảnh + chữ ký, đổi mỗi lần) */
 export const avatarKeyOf = (url: string) => {
@@ -36,7 +37,7 @@ export function pickAvatar(parsed: Pick<ParsedStudio, 'avatarUri' | 'avatarUrl'>
 /** Mã ảnh = đoạn cuối của đường dẫn: API và trang có thể để cùng ảnh ở thư mục CDN khác nhau */
 export const imageIdOf = (uriOrKey: string) => uriOrKey.split('/').filter(Boolean).pop() ?? '';
 
-type NativeAvatar = { fetchAvatar?: (url: string, storeId: string) => Promise<string | null> };
+type NativeAvatar = { fetchAvatar?: (url: string, storeId: string, userAgent: string) => Promise<string | null> };
 const N: NativeAvatar | undefined = NativeModules.TTDataStore;
 
 /**
@@ -48,7 +49,7 @@ export async function downloadAvatar(url: string, storeId = '', viaProxy = false
   if (!isTiktokCdn(url)) return undefined;
   if (N?.fetchAvatar) {
     try {
-      const data = await N.fetchAvatar(url, storeId);
+      const data = await N.fetchAvatar(url, storeId, DESKTOP_UA);
       return typeof data === 'string' && data.startsWith('data:image/jpeg;base64,') ? data : undefined;
     } catch {
       return undefined;

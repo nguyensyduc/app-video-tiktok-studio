@@ -209,8 +209,9 @@ RCT_EXPORT_METHOD(hasSession : (NSString *)uuid resolve : (RCTPromiseResolveBloc
 
 /// Tải avatar (link CDN đã ký) → "data:image/jpeg;base64,…" 96×96, cắt vuông ở giữa (giống nativeImage ở bản desktop).
 /// Đi qua proxy của kho `uuid` nếu kho có proxy (không lộ IP thật). null nếu lỗi.
-RCT_EXPORT_METHOD(fetchAvatar : (NSString *)urlString storeId : (NSString *)uuid resolve : (RCTPromiseResolveBlock)
-                      resolve reject : (RCTPromiseRejectBlock)reject)
+/// userAgent: UA của WebView (Safari) – mặc định NSURLSession gửi "TiktokRewards/… CFNetwork/…" (lộ tên app).
+RCT_EXPORT_METHOD(fetchAvatar : (NSString *)urlString storeId : (NSString *)uuid userAgent : (NSString *)ua resolve : (
+                      RCTPromiseResolveBlock)resolve reject : (RCTPromiseRejectBlock)reject)
 {
   NSURL *url = [NSURL URLWithString:urlString];
   if (!url || ![url.scheme isEqualToString:@"https"]) {
@@ -231,6 +232,13 @@ RCT_EXPORT_METHOD(fetchAvatar : (NSString *)urlString storeId : (NSString *)uuid
   NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url
                                                      cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
                                                  timeoutInterval:15];
+  // Giống Safari tải <img> trong trang TikTok
+  if ([ua isKindOfClass:[NSString class]] && ua.length > 0) {
+    [req setValue:ua forHTTPHeaderField:@"User-Agent"];
+  }
+  [req setValue:@"image/webp,image/avif,image/jxl,image/heic,image/heic-sequence,video/*;q=0.8,image/png,image/svg+xml,image/*;q=0.8,*/*;q=0.5"
+      forHTTPHeaderField:@"Accept"];
+  [req setValue:@"https://www.tiktok.com/" forHTTPHeaderField:@"Referer"];
   [[session dataTaskWithRequest:req
               completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
                 NSInteger status =

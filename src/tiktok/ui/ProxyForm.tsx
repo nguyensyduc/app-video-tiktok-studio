@@ -139,6 +139,28 @@ export function ProxyForm({
       Alert.alert('Thiếu thông tin', err);
       return;
     }
+    // Proxy đang có tài khoản: đổi điểm kết nối (hoặc kiểm tra ra IP khác) = đổi IP của các tài khoản đó
+    const used = editing && proxy ? (useTiktok.getState().state?.accounts ?? []).filter((a) => a.proxyId === proxy.id).length : 0;
+    const endpointChanged = !!proxy && endpointOf(draft) !== endpointOf(proxyDraftOf(proxy));
+    const oldIp = proxy?.check?.ok ? proxy.check.ip : undefined;
+    const ipChanged = !!oldIp && !!fresh?.ok && !!fresh.ip && fresh.ip !== oldIp;
+    if (used > 0 && (endpointChanged || ipChanged)) {
+      Alert.alert(
+        'Đổi IP của tài khoản?',
+        `Proxy này đang dùng cho ${used} tài khoản. ${
+          ipChanged ? `IP sẽ đổi từ ${oldIp} sang ${fresh?.ip}.` : 'Đổi loại, máy chủ, cổng hoặc tài khoản proxy thường làm đổi IP.'
+        }\n\nTikTok sẽ thấy ${used > 1 ? 'các tài khoản này' : 'tài khoản này'} vào từ IP khác lúc đăng nhập – có thể bị bắt xác minh hoặc đăng xuất. Chỉ nên đổi khi proxy cũ không dùng được nữa.`,
+        [
+          { text: 'Huỷ', style: 'cancel' },
+          { text: 'Vẫn đổi', style: 'destructive', onPress: confirmSave },
+        ],
+      );
+      return;
+    }
+    confirmSave();
+  };
+
+  const confirmSave = () => {
     if (fresh?.ok) {
       save(fresh);
       return;
@@ -371,4 +393,14 @@ const s = StyleSheet.create({
   note: { marginTop: 2 },
   direct: { alignSelf: 'center', paddingVertical: 6 },
   directText: { color: C.text2, fontSize: 13, textDecorationLine: 'underline' },
+});
+
+/** Điểm kết nối của proxy (đổi bất kỳ phần nào thường là đổi IP – nhiều nhà bán mã hoá phiên/IP trong tài khoản proxy) */
+const endpointOf = (d: ProxyDraft) => JSON.stringify([d.type, d.host.trim().toLowerCase(), d.port.trim(), d.username.trim()]);
+const proxyDraftOf = (p: TiktokProxy): ProxyDraft => ({
+  type: p.type,
+  host: p.host,
+  port: String(p.port),
+  username: p.username ?? '',
+  password: '',
 });

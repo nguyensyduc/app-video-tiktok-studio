@@ -3,7 +3,7 @@ import { StyleSheet, View } from 'react-native';
 import WebView, { type WebViewMessageEvent, type WebViewNavigation } from 'react-native-webview';
 import type { WebViewErrorEvent } from 'react-native-webview/lib/WebViewTypes';
 import { parseStudioResponses, type CapturedResponse, type ParsedStudio } from '../core';
-import { DESKTOP_UA, ENRICH_SCRIPT, HOOK_SCRIPT, LITE_SCRIPT, MONETIZATION, isLoginUrl } from './scripts';
+import { DESKTOP_MODE, DESKTOP_UA, ENRICH_SCRIPT, HOOK_SCRIPT, LITE_SCRIPT, MONETIZATION, isLoginUrl } from './scripts';
 
 const BOOT_SCRIPT = LITE_SCRIPT + HOOK_SCRIPT;
 
@@ -144,6 +144,7 @@ export function StudioRefresher({
         ref={web}
         style={styles.web}
         source={{ uri: MONETIZATION }}
+        contentMode={DESKTOP_MODE}
         userAgent={DESKTOP_UA}
         dataStoreIdentifier={dataStoreId}
         injectedJavaScriptBeforeContentLoaded={BOOT_SCRIPT}

@@ -1,7 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, SafeAreaView, StyleSheet, Text, View } from 'react-native';
 import WebView from 'react-native-webview';
-import { DESKTOP_UA, MONETIZATION, isLoginUrl } from './scripts';
+import { DESKTOP_MODE, DESKTOP_UA, MONETIZATION, isLoginUrl } from './scripts';
 
 /**
  * Cửa sổ TikTok Studio của một tài khoản (giống openStudio ở bản desktop): đăng nhập lần đầu, đăng nhập lại
@@ -58,6 +58,7 @@ export function LoginModal({
           <WebView
             ref={web}
             source={{ uri: MONETIZATION }}
+            contentMode={DESKTOP_MODE}
             userAgent={DESKTOP_UA}
             dataStoreIdentifier={dataStoreId}
             webviewDebuggingEnabled={__DEV__}

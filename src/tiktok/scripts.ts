@@ -1,3 +1,5 @@
+import { Platform } from 'react-native';
+
 /**
  * Script chạy BÊN TRONG WebView của TikTok Studio.
  *
@@ -183,10 +185,16 @@ true;`;
 export const MONETIZATION = 'https://www.tiktok.com/tiktokstudio/monetization';
 
 /**
- * UA Safari trên Mac – để TikTok trả bản Studio web thay vì trang "mở app" của di động.
- * Dùng Safari (WebKit) cho khớp với engine thật của WKWebView.
+ * Giống Safari trên iPhone bật "Yêu cầu trang web cho máy tính" – để TikTok trả bản Studio web thay vì trang
+ * "mở app" của di động. Dùng cho MỌI WebView vào TikTok (đăng nhập + làm mới) để dấu vân tay giống nhau.
+ *  - DESKTOP_MODE: chế độ desktop của WebKit → navigator.platform = "MacIntel" (khớp với UA Mac).
+ *  - DESKTOP_UA: chuỗi UA đúng như Safari ở chế độ đó, phiên bản = bản iOS của máy. Phải tự đặt vì UA WebKit tự
+ *    tạo thiếu đuôi "Version/… Safari/…" (dấu hiệu WebView nhúng), còn applicationNameForUserAgent lại bị nối
+ *    sau "Mobile/15E148".
  */
-export const DESKTOP_UA =
-  'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.2 Safari/605.1.15';
+export const DESKTOP_MODE = 'desktop' as const;
+export const DESKTOP_UA = `Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/${String(
+  Platform.Version,
+)} Safari/605.1.15`;
 
 export const isLoginUrl = (url: string) => /\/(login|signup)(\/|\?|$)/.test(url);

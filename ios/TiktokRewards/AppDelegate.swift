@@ -38,6 +38,18 @@ class ReactNativeDelegate: RCTDefaultReactNativeFactoryDelegate {
     self.bundleURL()
   }
 
+  // Keep the launch screen up until JS has rendered its first frame, instead
+  // of a blank white root view while the bundle loads.
+  override func customize(_ rootView: RCTRootView) {
+    super.customize(rootView)
+    let navy = UIColor(red: 14 / 255, green: 39 / 255, blue: 80 / 255, alpha: 1)
+    rootView.backgroundColor = navy
+    if let splash = UIStoryboard(name: "LaunchScreen", bundle: nil)
+      .instantiateInitialViewController()?.view {
+      rootView.loadingView = splash
+    }
+  }
+
   override func bundleURL() -> URL? {
 #if DEBUG
     RCTBundleURLProvider.sharedSettings().jsBundleURL(forBundleRoot: "index")

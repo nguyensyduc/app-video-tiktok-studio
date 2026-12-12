@@ -63,6 +63,8 @@ export function LoginModal({
             contentMode={DESKTOP_MODE}
             userAgent={DESKTOP_UA}
             dataStoreIdentifier={dataStoreId}
+            // WebRTC gửi STUN bằng UDP, không qua proxy của kho → lộ IP thật (đã đo). Tắt hẳn (xem bản vá webview).
+            webRTCDisabled
             isolatedBridgeEvent={bridgeEvent}
             webviewDebuggingEnabled={__DEV__}
             onLoadStart={() => setLoading(true)}

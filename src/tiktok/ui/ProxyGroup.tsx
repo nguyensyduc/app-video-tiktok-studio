@@ -44,6 +44,22 @@ export function ProxyGroup({
     ]);
   };
 
+  /** Mỗi proxy chỉ nên có 1 tài khoản: đã có rồi thì hỏi trước khi thêm. Nhóm không proxy thì thêm luôn. */
+  const addAccount = () => {
+    if (!proxy || count === 0) {
+      add(proxy?.id);
+      return;
+    }
+    Alert.alert(
+      'Proxy đã có tài khoản',
+      `Proxy ${proxyTitle(proxy)} đã có ${count} tài khoản. Mỗi proxy chỉ nên dùng cho 1 tài khoản – nhiều tài khoản chung một IP dễ bị TikTok liên kết với nhau. Vẫn thêm tài khoản?`,
+      [
+        { text: 'Huỷ', style: 'cancel' },
+        { text: 'Cho phép', onPress: () => add(proxy.id) },
+      ],
+    );
+  };
+
   return (
     <View style={s.group}>
       <View style={s.head}>
@@ -93,7 +109,7 @@ export function ProxyGroup({
             <View style={s.actions}>
               <Pressable
                 style={({ pressed }) => [s.btn, s.btnPrimary, pressed && s.pressedPrimary]}
-                onPress={() => add(proxy?.id)}
+                onPress={addAccount}
                 accessibilityLabel={proxy ? `Thêm tài khoản dùng proxy ${proxyTitle(proxy)}` : 'Thêm tài khoản không dùng proxy'}>
                 <Text style={s.btnTextPrimary}>+ Tài khoản</Text>
               </Pressable>

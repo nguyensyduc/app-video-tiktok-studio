@@ -3,6 +3,7 @@ import { StyleSheet, View } from 'react-native';
 import WebView, { type WebViewMessageEvent, type WebViewNavigation } from 'react-native-webview';
 import type { WebViewErrorEvent } from 'react-native-webview/lib/WebViewTypes';
 import { parseStudioResponses, type CapturedResponse, type ParsedStudio } from '../core';
+import { REFETCH_ALL, type RefetchPlan } from './refetch';
 import { DESKTOP_MODE, DESKTOP_UA, MONETIZATION, captureScript, isLoginUrl, newBridgeEvent, watchScript } from './scripts';
 
 /** timeline: mốc thời gian từng bước, vd. "trang 0.4s · doanh thu 3.1s · …" – để biết đang chậm ở đâu */
@@ -35,11 +36,14 @@ const ok = (r: CapturedResponse, suffix: string) =>
  */
 export function StudioRefresher({
   dataStoreId,
+  refetch = REFETCH_ALL,
   onDone,
   onStep,
 }: {
   /** UUID kho dữ liệu WebView của tài khoản (native.ts storeIdOf) */
   dataStoreId: string;
+  /** Có gọi lại API thông tin kênh / trạng thái chương trình lần này không (refetch.ts) */
+  refetch?: RefetchPlan;
   onDone: (r: RefreshResult) => void;
   onStep?: (s: string) => void;
 }) {
@@ -73,7 +77,10 @@ export function StudioRefresher({
   const saw = (suffix: string) => seen.current.some((u) => pathEnds(u, suffix));
   const has = (suffix: string) => responses.current.some((r) => ok(r, suffix));
 
-  /** Gọi lại các API trang đã gọi (mỗi API lấy URL mới nhất; lượt xem thì tự lấy đủ 31 ngày) + đọc thêm */
+  /**
+   * Gọi lại các API trang đã gọi (mỗi API lấy URL mới nhất; lượt xem thì tự lấy đủ 31 ngày; user / all_programs chỉ
+   * khi `refetch` cần) + đọc thêm
+   */
   const runCapture = () => {
     if (captured.current || finished.current) return;
     captured.current = true;
@@ -84,6 +91,8 @@ export function StudioRefresher({
     for (const u of seen.current) {
       const path = new URL(u).pathname;
       if (/\/data\/insight\/?$/.test(path)) insightUrl = u;
+      else if (!refetch.user && path.endsWith('/tiktokstudio/api/web/user')) continue;
+      else if (!refetch.programs && path.endsWith('/m10n_center/all_programs')) continue;
       else latest.set(path, u);
     }
     web.current?.injectJavaScript(captureScript(ev, [...latest.values()], insightUrl));
@@ -111,8 +120,8 @@ export function StudioRefresher({
   const maybeCapture = () => {
     if (captured.current) return;
     if (saw('/m10n_center/reward_analytics') && saw('/m10n_center/reward_analytics_per_post')) {
-      // Trạng thái chương trình thường về cùng lúc – chờ thêm chút nếu chưa có
-      if (saw('/m10n_center/all_programs')) runCapture();
+      // Trạng thái chương trình thường về cùng lúc – chờ thêm chút nếu chưa có (lần này cần đọc)
+      if (!refetch.programs || saw('/m10n_center/all_programs')) runCapture();
       else later(runCapture, PROGRAMS_GRACE_MS);
     }
   };

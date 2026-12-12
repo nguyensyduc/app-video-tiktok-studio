@@ -15,6 +15,8 @@ export const TiktokAccountSchema = z.object({
   label: z.string().max(80).default('Tài khoản mới'),
   username: z.string().max(80).optional(),
   nickname: z.string().max(120).optional(),
+  /** Lần cuối đọc được thông tin kênh (API user) – app mobile chỉ đọc lại sau vài ngày (tiktok/refetch.ts) */
+  userCheckedAt: z.number().optional(),
   /** new: chưa đăng nhập · ok: phiên còn hạn · expired: cần đăng nhập lại · error: lần làm mới gần nhất lỗi */
   status: z.enum(['new', 'ok', 'expired', 'error']).default('new'),
   lastRefreshAt: z.number().optional(),

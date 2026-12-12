@@ -14,6 +14,7 @@ import {
 import { avatarKeyOf, downloadAvatar, imageIdOf, pickAvatar } from './avatar';
 import { applyProxy, hasSession, multiAccountSupported, removeStore, setProxyPassword, storeIdOf } from './native';
 import { nativeConfigOf } from './proxy';
+import { planRefetch, type RefetchPlan } from './refetch';
 import type { RefreshResult } from './StudioRefresher';
 
 /**
@@ -44,6 +45,8 @@ interface TiktokStore {
   busy: Record<string, string>;
   /** Tài khoản đang có WebView ẩn làm mới – tối đa MAX_PARALLEL cùng lúc */
   active: string[];
+  /** Tài khoản đang làm mới → lần này có gọi lại API thông tin kênh / chương trình không (refetch.ts) */
+  refetch: Record<string, RefetchPlan>;
   queue: string[];
   /** Tài khoản đang mở cửa sổ Studio (đăng nhập / xem trực tiếp) */
   studio: string | null;
@@ -133,6 +136,7 @@ export const useTiktok = create<TiktokStore>((set, get) => {
           ...a,
           username,
           nickname: parsed.nickname?.slice(0, 120) ?? a.nickname,
+          userCheckedAt: parsed.username || parsed.nickname ? Date.now() : a.userCheckedAt,
           label: username && DEFAULT_LABEL.test(a.label) ? `@${username}`.slice(0, 80) : a.label,
           status: 'ok' as const,
           lastRefreshAt: found ? Date.now() : a.lastRefreshAt,
@@ -183,7 +187,8 @@ export const useTiktok = create<TiktokStore>((set, get) => {
         return;
       }
       setBusy(id, 'Đang mở trang Monetization…');
-      set((s) => ({ active: [...s.active, id] }));
+      const plan = planRefetch(account(id), get().state?.data[id]);
+      set((s) => ({ active: [...s.active, id], refetch: { ...s.refetch, [id]: plan } }));
     } finally {
       starting.delete(id);
       pump();
@@ -234,6 +239,7 @@ export const useTiktok = create<TiktokStore>((set, get) => {
     month: monthKey(),
     busy: {},
     active: [],
+    refetch: {},
     queue: [],
     studio: null,
 
@@ -392,10 +398,18 @@ export const useTiktok = create<TiktokStore>((set, get) => {
 
     async finishRefresh(id, r) {
       if (!get().active.includes(id)) return;
-      set((s) => ({ active: s.active.filter((a) => a !== id) }));
+      set((s) => {
+        const refetch = { ...s.refetch };
+        delete refetch[id];
+        return { active: s.active.filter((a) => a !== id), refetch };
+      });
       if (r.kind === 'ok') {
+        const knownKey = account(id)?.avatarKey;
         apply(id, r.parsed);
-        const avatarUrl = pickAvatar(r.parsed, r.avatarUrls);
+        // Lần này không đọc API user (refetch.ts) → nhận diện avatar của kênh bằng mã ảnh đã lưu, không lấy bừa
+        // ảnh đầu tiên trên trang (có thể là avatar người khác)
+        const known = r.parsed.avatarUri || r.parsed.avatarUrl || !knownKey ? r.parsed : { avatarUri: knownKey };
+        const avatarUrl = pickAvatar(known, r.avatarUrls);
         if (avatarUrl) updateAvatar(id, avatarUrl);
         else if (r.parsed.avatarUri) clearWrongAvatar(id, r.parsed.avatarUri);
       } else if (r.kind === 'expired') {

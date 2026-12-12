@@ -217,6 +217,7 @@ export function ChannelsScreen() {
 /** WebView ẩn đọc số liệu cho các tài khoản đang làm mới (tối đa MAX_PARALLEL cùng lúc) */
 function RefreshHost() {
   const active = useTiktok((s) => s.active);
+  const refetch = useTiktok((s) => s.refetch);
   const { finishRefresh, setStep } = useTiktok.getState();
   return (
     <>
@@ -224,6 +225,7 @@ function RefreshHost() {
         <StudioRefresher
           key={id}
           dataStoreId={storeIdOf(id)}
+          refetch={refetch[id]}
           onDone={(r) => finishRefresh(id, r)}
           onStep={(t) => setStep(id, t)}
         />

@@ -3,9 +3,7 @@ import { StyleSheet, View } from 'react-native';
 import WebView, { type WebViewMessageEvent, type WebViewNavigation } from 'react-native-webview';
 import type { WebViewErrorEvent } from 'react-native-webview/lib/WebViewTypes';
 import { parseStudioResponses, type CapturedResponse, type ParsedStudio } from '../core';
-import { DESKTOP_MODE, DESKTOP_UA, ENRICH_SCRIPT, HOOK_SCRIPT, LITE_SCRIPT, MONETIZATION, isLoginUrl } from './scripts';
-
-const BOOT_SCRIPT = LITE_SCRIPT + HOOK_SCRIPT;
+import { DESKTOP_MODE, DESKTOP_UA, MONETIZATION, captureScript, isLoginUrl, newBridgeEvent, watchScript } from './scripts';
 
 /** timeline: mốc thời gian từng bước, vd. "trang 0.4s · doanh thu 3.1s · …" – để biết đang chậm ở đâu */
 export type RefreshResult =
@@ -14,22 +12,25 @@ export type RefreshResult =
   | { kind: 'error'; message: string; ms: number; timeline: string };
 
 const TOTAL_TIMEOUT_MS = 60_000;
-/** Chờ doanh thu + trang đầu danh sách video tối đa bấy nhiêu rồi làm tiếp với những gì đã có */
+/** Chờ trang gọi doanh thu + trang đầu danh sách video tối đa bấy nhiêu rồi làm tiếp với những gì đã có */
 const MAIN_APIS_TIMEOUT_MS = 25_000;
 const PROGRAMS_GRACE_MS = 3_000;
 
-const ok = (r: CapturedResponse, suffix: string) => {
+const pathEnds = (url: string, suffix: string) => {
   try {
-    const b = r.body as { status_code?: unknown };
-    return new URL(r.url).pathname.endsWith(suffix) && b?.status_code === 0;
+    return new URL(url).pathname.endsWith(suffix);
   } catch {
     return false;
   }
 };
 
+const ok = (r: CapturedResponse, suffix: string) =>
+  pathEnds(r.url, suffix) && (r.body as { status_code?: unknown } | null)?.status_code === 0;
+
 /**
- * WebView ẩn: mở trang Monetization của TikTok Studio, bắt JSON qua HOOK_SCRIPT, chạy ENRICH_SCRIPT,
- * rồi parse bằng đúng parser của bản desktop. Gọi onDone đúng một lần rồi có thể unmount.
+ * WebView ẩn: mở trang Monetization của TikTok Studio, theo dõi (không sửa trang) xem trang đã gọi xong API nào,
+ * rồi gọi lại các API đó + lấy thêm lượt xem / danh sách video bằng fetch của chính trang, parse bằng đúng parser
+ * của bản desktop. Gọi onDone đúng một lần rồi có thể unmount. Xem scripts.ts.
  */
 export function StudioRefresher({
   dataStoreId,
@@ -42,10 +43,14 @@ export function StudioRefresher({
   onStep?: (s: string) => void;
 }) {
   const web = useRef<React.ElementRef<typeof WebView>>(null);
+  /** Tên sự kiện của kênh nhắn tin (world riêng) – ngẫu nhiên cho mỗi lần làm mới */
+  const ev = useRef(newBridgeEvent()).current;
+  /** URL các API cần đọc mà trang đã gọi xong (PerformanceObserver) */
+  const seen = useRef<string[]>([]);
   const responses = useRef<CapturedResponse[]>([]);
   const started = useRef(Date.now());
   const finished = useRef(false);
-  const enriched = useRef(false);
+  const captured = useRef(false);
   const avatarUrls = useRef<string[]>([]);
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const marks = useRef<[string, number][]>([]);
@@ -64,14 +69,21 @@ export function StudioRefresher({
   };
   const timeline = () => marks.current.map(([l, t]) => `${l} ${(t / 1000).toFixed(1)}s`).join(' · ');
 
+  const saw = (suffix: string) => seen.current.some((u) => pathEnds(u, suffix));
   const has = (suffix: string) => responses.current.some((r) => ok(r, suffix));
 
-  const runEnrich = () => {
-    if (enriched.current || finished.current) return;
-    enriched.current = true;
-    mark('enrich');
-    onStep?.('Đang đọc lượt xem và danh sách video…');
-    web.current?.injectJavaScript(ENRICH_SCRIPT);
+  /** Gọi lại các API trang đã gọi (mỗi API lấy URL mới nhất; lượt xem thì tự lấy đủ 31 ngày) + đọc thêm */
+  const runCapture = () => {
+    if (captured.current || finished.current) return;
+    captured.current = true;
+    mark('đọc');
+    onStep?.('Đang đọc doanh thu, lượt xem và danh sách video…');
+    const latest = new Map<string, string>();
+    for (const u of seen.current) {
+      const path = new URL(u).pathname;
+      if (!/\/data\/insight\/?$/.test(path)) latest.set(path, u);
+    }
+    web.current?.injectJavaScript(captureScript(ev, [...latest.values()]));
     // Phòng khi script lỗi và không gửi 'enrich' về
     later(() => complete(), 20_000);
   };
@@ -93,20 +105,20 @@ export function StudioRefresher({
     });
   };
 
-  const maybeEnrich = () => {
-    if (enriched.current) return;
-    if (has('/m10n_center/reward_analytics') && has('/m10n_center/reward_analytics_per_post')) {
+  const maybeCapture = () => {
+    if (captured.current) return;
+    if (saw('/m10n_center/reward_analytics') && saw('/m10n_center/reward_analytics_per_post')) {
       // Trạng thái chương trình thường về cùng lúc – chờ thêm chút nếu chưa có
-      if (has('/m10n_center/all_programs')) runEnrich();
-      else later(runEnrich, PROGRAMS_GRACE_MS);
+      if (saw('/m10n_center/all_programs')) runCapture();
+      else later(runCapture, PROGRAMS_GRACE_MS);
     }
   };
 
   useEffect(() => {
     onStep?.('Đang mở trang Monetization…');
     later(() => {
-      // Tài khoản không có danh sách video → làm tiếp với doanh thu nếu có
-      if (!enriched.current && has('/m10n_center/reward_analytics')) runEnrich();
+      // Tài khoản không có danh sách video → làm tiếp với doanh thu nếu trang đã gọi
+      if (!captured.current && saw('/m10n_center/reward_analytics')) runCapture();
     }, MAIN_APIS_TIMEOUT_MS);
     later(() => complete(), TOTAL_TIMEOUT_MS);
     const pending = timers.current; // cùng một mảng suốt vòng đời component
@@ -121,19 +133,21 @@ export function StudioRefresher({
     } catch {
       return;
     }
-    if (msg.type === 'hooked') {
-      mark('trang');
+    if (msg.type === 'watching') {
+      mark('theo dõi');
+    } else if (msg.type === 'seen' && typeof msg.url === 'string') {
+      if (!seen.current.includes(msg.url)) seen.current.push(msg.url);
+      for (const [suffix, label] of MILESTONES) if (pathEnds(msg.url, suffix)) mark(label);
+      maybeCapture();
     } else if (msg.type === 'resp' && typeof msg.url === 'string') {
-      const r = { url: msg.url, body: msg.body };
-      responses.current.push(r);
-      for (const [suffix, label] of MILESTONES) if (ok(r, suffix)) mark(label);
-      maybeEnrich();
+      responses.current.push({ url: msg.url, body: msg.body });
     } else if (msg.type === 'enrich') {
+      mark('đọc xong');
       const res = msg.result;
       const many = res?.avatars;
       const list: unknown[] = Array.isArray(many) ? many : [res?.avatar];
       avatarUrls.current = list.filter((u): u is string => typeof u === 'string' && u.startsWith('https://')).slice(0, 30);
-      // ENRICH_SCRIPT đã đợi HOOK_SCRIPT gửi hết response trước khi báo 'enrich' → xong luôn
+      // captureScript chỉ báo 'enrich' sau khi đã gửi hết body → xong luôn
       complete();
     }
   };
@@ -147,10 +161,14 @@ export function StudioRefresher({
         contentMode={DESKTOP_MODE}
         userAgent={DESKTOP_UA}
         dataStoreIdentifier={dataStoreId}
-        injectedJavaScriptBeforeContentLoaded={BOOT_SCRIPT}
+        isolatedBridgeEvent={ev}
         onMessage={onMessage}
         webviewDebuggingEnabled={__DEV__}
-        onLoadEnd={() => mark('tải xong')}
+        onLoadEnd={() => {
+          mark('tải xong');
+          // Mỗi lần trang tải xong (kể cả chuyển trang trong SPA): theo dõi lại – app bỏ qua URL đã thấy
+          if (!captured.current) web.current?.injectJavaScript(watchScript(ev));
+        }}
         onNavigationStateChange={(nav: WebViewNavigation) => {
           if (isLoginUrl(nav.url)) finish({ kind: 'expired', ms: ms() });
         }}
@@ -162,7 +180,7 @@ export function StudioRefresher({
   );
 }
 
-/** API → tên mốc trong timeline */
+/** API trang gọi xong → tên mốc trong timeline */
 const MILESTONES: [string, string][] = [
   ['/m10n_center/reward_analytics', 'doanh thu'],
   ['/m10n_center/reward_analytics_per_post', 'video'],

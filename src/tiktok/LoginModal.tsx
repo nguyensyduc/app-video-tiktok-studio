@@ -1,7 +1,7 @@
 import React, { useRef, useState } from 'react';
 import { ActivityIndicator, Modal, Pressable, SafeAreaView, StyleSheet, Text, View } from 'react-native';
 import WebView from 'react-native-webview';
-import { DESKTOP_MODE, DESKTOP_UA, MONETIZATION, isLoginUrl } from './scripts';
+import { DESKTOP_MODE, DESKTOP_UA, MONETIZATION, isLoginUrl, newBridgeEvent } from './scripts';
 
 /**
  * Cửa sổ TikTok Studio của một tài khoản (giống openStudio ở bản desktop): đăng nhập lần đầu, đăng nhập lại
@@ -19,6 +19,8 @@ export function LoginModal({
   onClose: (onStudio: boolean) => void;
 }) {
   const web = useRef<React.ElementRef<typeof WebView>>(null);
+  /** Theo dõi điều hướng trong world riêng (trang không thấy window.webkit, history không bị sửa) – xem scripts.ts */
+  const bridgeEvent = useRef(newBridgeEvent()).current;
   const [url, setUrl] = useState(MONETIZATION);
   const [canBack, setCanBack] = useState(false);
   const [loading, setLoading] = useState(true);
@@ -61,6 +63,7 @@ export function LoginModal({
             contentMode={DESKTOP_MODE}
             userAgent={DESKTOP_UA}
             dataStoreIdentifier={dataStoreId}
+            isolatedBridgeEvent={bridgeEvent}
             webviewDebuggingEnabled={__DEV__}
             onLoadStart={() => setLoading(true)}
             onLoadEnd={() => setLoading(false)}

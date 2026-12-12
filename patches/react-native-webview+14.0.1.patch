@@ -1,29 +1,31 @@
 diff --git a/node_modules/react-native-webview/apple/RNCWebView.mm b/node_modules/react-native-webview/apple/RNCWebView.mm
-index 2be7877..2783af0 100644
+index 2be7877..7293fbd 100644
 --- a/node_modules/react-native-webview/apple/RNCWebView.mm
 +++ b/node_modules/react-native-webview/apple/RNCWebView.mm
-@@ -311,6 +311,7 @@ - (void)updateProps:(Props::Shared const &)props oldProps:(Props::Shared const &
+@@ -311,6 +311,8 @@ - (void)updateProps:(Props::Shared const &)props oldProps:(Props::Shared const &
      REMAP_WEBVIEW_PROP(incognito)
      REMAP_WEBVIEW_PROP(pagingEnabled)
      REMAP_WEBVIEW_STRING_PROP(applicationNameForUserAgent)
 +    REMAP_WEBVIEW_STRING_PROP(dataStoreIdentifier)
++    REMAP_WEBVIEW_STRING_PROP(isolatedBridgeEvent)
      REMAP_WEBVIEW_PROP(cacheEnabled)
      REMAP_WEBVIEW_PROP(allowsLinkPreview)
      REMAP_WEBVIEW_STRING_PROP(allowingReadAccessToURL)
 diff --git a/node_modules/react-native-webview/apple/RNCWebViewImpl.h b/node_modules/react-native-webview/apple/RNCWebViewImpl.h
-index 1f637c1..d45a455 100644
+index 1f637c1..f896ba6 100644
 --- a/node_modules/react-native-webview/apple/RNCWebViewImpl.h
 +++ b/node_modules/react-native-webview/apple/RNCWebViewImpl.h
-@@ -95,6 +95,7 @@ shouldStartLoadForRequest:(NSMutableDictionary<NSString *, id> *)request
+@@ -95,6 +95,8 @@ shouldStartLoadForRequest:(NSMutableDictionary<NSString *, id> *)request
  @property (nonatomic, assign) BOOL useSharedProcessPool;
  @property (nonatomic, copy) NSString * _Nullable userAgent;
  @property (nonatomic, copy) NSString * _Nullable applicationNameForUserAgent;
 +@property (nonatomic, copy) NSString * _Nullable dataStoreIdentifier;
++@property (nonatomic, copy) NSString * _Nullable isolatedBridgeEvent;
  @property (nonatomic, assign) BOOL cacheEnabled;
  @property (nonatomic, assign) BOOL javaScriptEnabled;
  @property (nonatomic, assign) BOOL javaScriptCanOpenWindowsAutomatically;
 diff --git a/node_modules/react-native-webview/apple/RNCWebViewImpl.m b/node_modules/react-native-webview/apple/RNCWebViewImpl.m
-index 3890426..63ac09a 100644
+index 3890426..a7cd3cb 100644
 --- a/node_modules/react-native-webview/apple/RNCWebViewImpl.m
 +++ b/node_modules/react-native-webview/apple/RNCWebViewImpl.m
 @@ -464,6 +464,17 @@ - (WKWebViewConfiguration *)setUpWkWebViewConfig
@@ -44,56 +46,175 @@ index 3890426..63ac09a 100644
    if(self.useSharedProcessPool) {
      wkWebViewConfig.processPool = [[RNCWKProcessPoolManager sharedManager] sharedProcessPool];
    }
+@@ -487,9 +498,11 @@ - (WKWebViewConfiguration *)setUpWkWebViewConfig
+   }
+ #endif
+ 
+-  // Shim the HTML5 history API:
+-  [wkWebViewConfig.userContentController addScriptMessageHandler:[[RNCWeakScriptMessageDelegate alloc] initWithDelegate:self]
+-                                                            name:HistoryShimName];
++  // Shim the HTML5 history API (isolated bridge: handled in its own content world, see -setUpIsolatedBridge:)
++  if (![self useIsolatedBridge]) {
++    [wkWebViewConfig.userContentController addScriptMessageHandler:[[RNCWeakScriptMessageDelegate alloc] initWithDelegate:self]
++                                                              name:HistoryShimName];
++  }
+   [self resetupScripts:wkWebViewConfig];
+ 
+   if(@available(macos 10.11, ios 9.0, *)) {
+@@ -630,6 +643,9 @@ - (void)removeFromSuperview
+   if (_webView) {
+     [_webView.configuration.userContentController removeScriptMessageHandlerForName:HistoryShimName];
+     [_webView.configuration.userContentController removeScriptMessageHandlerForName:MessageHandlerName];
++    if (@available(iOS 14.0, macOS 11.0, *)) {
++      [_webView.configuration.userContentController removeAllScriptMessageHandlers];
++    }
+     [_webView removeObserver:self forKeyPath:@"estimatedProgress"];
+     [_webView removeFromSuperview];
+     if (@available(iOS 15.0, macOS 12.0, *)) {
+@@ -1842,6 +1858,57 @@ - (void)syncCookiesToWebView:(void (^)(void))completion {
+   [self writeCookiesToWebView:cookies completion:completion];
+ }
+ 
++/// isolatedBridgeEvent: [A-Za-z0-9_-]{8,64} and iOS 14+ (WKContentWorld)
++- (BOOL)useIsolatedBridge {
++  if (@available(iOS 14.0, macOS 11.0, *)) {
++    NSString *name = _isolatedBridgeEvent;
++    if (name.length < 8 || name.length > 64) {
++      return NO;
++    }
++    NSCharacterSet *bad = [[NSCharacterSet characterSetWithCharactersInString:
++        @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789_-"] invertedSet];
++    return [name rangeOfCharacterFromSet:bad].location == NSNotFound;
++  }
++  return NO;
++}
++
++/**
++ * Isolated bridge: message handlers + history watcher live in a separate WKContentWorld, so the page's own
++ * JavaScript sees no window.webkit / window.ReactNativeWebView and history.pushState is left untouched.
++ * Page-world scripts send messages with document.dispatchEvent(new CustomEvent(isolatedBridgeEvent, {detail: string})).
++ */
++- (void)setUpIsolatedBridge:(WKWebViewConfiguration *)wkWebViewConfig API_AVAILABLE(ios(14.0), macos(11.0)) {
++  WKUserContentController *ucc = wkWebViewConfig.userContentController;
++  WKContentWorld *world = [WKContentWorld worldWithName:@"RNCWebViewBridge"];
++  [ucc removeAllScriptMessageHandlersFromContentWorld:world];
++  [ucc addScriptMessageHandler:[[RNCWeakScriptMessageDelegate alloc] initWithDelegate:self] contentWorld:world name:HistoryShimName];
++  if (_messagingEnabled) {
++    [ucc addScriptMessageHandler:[[RNCWeakScriptMessageDelegate alloc] initWithDelegate:self] contentWorld:world name:MessageHandlerName];
++  }
++  NSString *relay = _messagingEnabled ? [NSString stringWithFormat:
++      @"document.addEventListener('%@', function (e) {"
++      "  try { h.%@.postMessage(String(e.detail)); } catch (x) {}"
++      "}, true);", _isolatedBridgeEvent, MessageHandlerName] : @"";
++  NSString *source = [NSString stringWithFormat:
++      @"(function () {"
++      "  var h = window.webkit.messageHandlers;"
++      "  var last = location.href;"
++      "  function check(type) {"
++      "    if (location.href === last) return;"
++      "    last = location.href;"
++      "    try { h.%@.postMessage(type); } catch (x) {}"
++      "  }"
++      "  setInterval(function () { check('other'); }, 250);"
++      "  window.addEventListener('popstate', function () { check('backforward'); });"
++      "  window.addEventListener('hashchange', function () { check('other'); });"
++      "  %@"
++      "})();", HistoryShimName, relay];
++  [ucc addUserScript:[[WKUserScript alloc] initWithSource:source
++                                            injectionTime:WKUserScriptInjectionTimeAtDocumentStart
++                                         forMainFrameOnly:YES
++                                           inContentWorld:world]];
++}
++
+ - (void)resetupScripts:(WKWebViewConfiguration *)wkWebViewConfig {
+   [wkWebViewConfig.userContentController removeAllUserScripts];
+   [wkWebViewConfig.userContentController removeScriptMessageHandlerForName:MessageHandlerName];
+@@ -1874,7 +1941,10 @@ - (void)resetupScripts:(WKWebViewConfiguration *)wkWebViewConfig {
+                                          "})(window.history)\n", HistoryShimName
+   ];
+   WKUserScript *userScript = [[WKUserScript alloc] initWithSource:html5HistoryAPIShimSource injectionTime:WKUserScriptInjectionTimeAtDocumentStart forMainFrameOnly:YES];
+-  [wkWebViewConfig.userContentController addUserScript:userScript];
++  BOOL isolated = [self useIsolatedBridge];
++  if (!isolated) {
++    [wkWebViewConfig.userContentController addUserScript:userScript];
++  }
+ 
+   if(_sharedCookiesEnabled) {
+     // More info to sending cookies with WKWebView
+@@ -1937,7 +2007,7 @@ - (void)resetupScripts:(WKWebViewConfiguration *)wkWebViewConfig {
+   }
+ 
+   if(_messagingEnabled){
+-    if (self.postMessageScript){
++    if (self.postMessageScript && !isolated){
+       [wkWebViewConfig.userContentController addScriptMessageHandler:[[RNCWeakScriptMessageDelegate alloc] initWithDelegate:self]
+                                                                 name:MessageHandlerName];
+       [wkWebViewConfig.userContentController addUserScript:self.postMessageScript];
+@@ -1946,6 +2016,11 @@ - (void)resetupScripts:(WKWebViewConfiguration *)wkWebViewConfig {
+       [wkWebViewConfig.userContentController addUserScript:self.atEndScript];
+     }
+   }
++  if (isolated) {
++    if (@available(iOS 14.0, macOS 11.0, *)) {
++      [self setUpIsolatedBridge:wkWebViewConfig];
++    }
++  }
+   // Whether or not messaging is enabled, add the startup script if it exists.
+   if (self.atStartScript) {
+     [wkWebViewConfig.userContentController addUserScript:self.atStartScript];
 diff --git a/node_modules/react-native-webview/apple/RNCWebViewManager.mm b/node_modules/react-native-webview/apple/RNCWebViewManager.mm
-index a510ffd..13ab0c3 100644
+index a510ffd..bb3e064 100644
 --- a/node_modules/react-native-webview/apple/RNCWebViewManager.mm
 +++ b/node_modules/react-native-webview/apple/RNCWebViewManager.mm
-@@ -76,6 +76,7 @@ - (RNCView *)view
+@@ -76,6 +76,8 @@ - (RNCView *)view
  RCT_EXPORT_VIEW_PROPERTY(incognito, BOOL)
  RCT_EXPORT_VIEW_PROPERTY(pagingEnabled, BOOL)
  RCT_EXPORT_VIEW_PROPERTY(applicationNameForUserAgent, NSString)
 +RCT_EXPORT_VIEW_PROPERTY(dataStoreIdentifier, NSString)
++RCT_EXPORT_VIEW_PROPERTY(isolatedBridgeEvent, NSString)
  RCT_EXPORT_VIEW_PROPERTY(cacheEnabled, BOOL)
  RCT_EXPORT_VIEW_PROPERTY(allowsLinkPreview, BOOL)
  RCT_EXPORT_VIEW_PROPERTY(allowingReadAccessToURL, NSString)
 diff --git a/node_modules/react-native-webview/lib/RNCWebViewNativeComponent.js b/node_modules/react-native-webview/lib/RNCWebViewNativeComponent.js
-index 8261210..58361e4 100644
+index 8261210..649d9cf 100644
 --- a/node_modules/react-native-webview/lib/RNCWebViewNativeComponent.js
 +++ b/node_modules/react-native-webview/lib/RNCWebViewNativeComponent.js
 @@ -1 +1 @@
 -var _interopRequireDefault=require("@babel/runtime/helpers/interopRequireDefault");Object.defineProperty(exports,"__esModule",{value:true});exports.default=exports.__INTERNAL_VIEW_CONFIG=exports.Commands=void 0;var _codegenNativeComponent=_interopRequireDefault(require("react-native/Libraries/Utilities/codegenNativeComponent"));var _codegenNativeCommands=_interopRequireDefault(require("react-native/Libraries/Utilities/codegenNativeCommands"));var NativeComponentRegistry=require('react-native/Libraries/NativeComponent/NativeComponentRegistry');var _require=require('react-native/Libraries/NativeComponent/ViewConfigIgnore'),ConditionallyIgnoredEventHandlers=_require.ConditionallyIgnoredEventHandlers;var _require2=require("react-native/Libraries/ReactNative/RendererProxy"),dispatchCommand=_require2.dispatchCommand;var nativeComponentName='RNCWebView';var __INTERNAL_VIEW_CONFIG=exports.__INTERNAL_VIEW_CONFIG={uiViewClassName:'RNCWebView',directEventTypes:{topContentSizeChange:{registrationName:'onContentSizeChange'},topRenderProcessGone:{registrationName:'onRenderProcessGone'},topContentProcessDidTerminate:{registrationName:'onContentProcessDidTerminate'},topCustomMenuSelection:{registrationName:'onCustomMenuSelection'},topFileDownload:{registrationName:'onFileDownload'},topLoadingError:{registrationName:'onLoadingError'},topLoadingSubResourceError:{registrationName:'onLoadingSubResourceError'},topLoadingFinish:{registrationName:'onLoadingFinish'},topLoadingProgress:{registrationName:'onLoadingProgress'},topLoadingStart:{registrationName:'onLoadingStart'},topHttpError:{registrationName:'onHttpError'},topMessage:{registrationName:'onMessage'},topOpenWindow:{registrationName:'onOpenWindow'},topScroll:{registrationName:'onScroll'},topShouldStartLoadWithRequest:{registrationName:'onShouldStartLoadWithRequest'}},validAttributes:Object.assign({allowFileAccess:true,allowsProtectedMedia:true,allowsFullscreenVideo:true,androidLayerType:true,cacheMode:true,domStorageEnabled:true,downloadingMessage:true,forceDarkOn:true,geolocationEnabled:true,lackPermissionToDownloadMessage:true,messagingModuleName:true,minimumFontSize:true,mixedContentMode:true,nestedScrollEnabled:true,overScrollMode:true,saveFormDataDisabled:true,scalesPageToFit:true,setBuiltInZoomControls:true,setDisplayZoomControls:true,setSupportMultipleWindows:true,textZoom:true,thirdPartyCookiesEnabled:true,hasOnScroll:true,allowingReadAccessToURL:true,allowsBackForwardNavigationGestures:true,allowsInlineMediaPlayback:true,allowsPictureInPictureMediaPlayback:true,allowsAirPlayForMediaPlayback:true,allowsLinkPreview:true,automaticallyAdjustContentInsets:true,autoManageStatusBarEnabled:true,bounces:true,contentInset:true,contentInsetAdjustmentBehavior:true,contentMode:true,dataDetectorTypes:true,decelerationRate:true,directionalLockEnabled:true,enableApplePay:true,hideKeyboardAccessoryView:true,keyboardDisplayRequiresUserAction:true,limitsNavigationsToAppBoundDomains:true,mediaCapturePermissionGrantType:true,pagingEnabled:true,pullToRefreshEnabled:true,refreshControlLightMode:true,removeIosKeyboardObserver:true,scrollEnabled:true,sharedCookiesEnabled:true,textInteractionEnabled:true,useSharedProcessPool:true,menuItems:true,suppressMenuItems:true,hasOnFileDownload:true,fraudulentWebsiteWarningEnabled:true,allowFileAccessFromFileURLs:true,allowUniversalAccessFromFileURLs:true,applicationNameForUserAgent:true,basicAuthCredential:true,cacheEnabled:true,incognito:true,injectedJavaScript:true,injectedJavaScriptBeforeContentLoaded:true,injectedJavaScriptForMainFrameOnly:true,injectedJavaScriptBeforeContentLoadedForMainFrameOnly:true,javaScriptCanOpenWindowsAutomatically:true,javaScriptEnabled:true,webviewDebuggingEnabled:true,mediaPlaybackRequiresUserAction:true,messagingEnabled:true,hasOnOpenWindowEvent:true,showsHorizontalScrollIndicator:true,showsVerticalScrollIndicator:true,indicatorStyle:true,newSource:true,userAgent:true,injectedJavaScriptObject:true,paymentRequestEnabled:true},ConditionallyIgnoredEventHandlers({onContentSizeChange:true,onRenderProcessGone:true,onContentProcessDidTerminate:true,onCustomMenuSelection:true,onFileDownload:true,onLoadingError:true,onLoadingSubResourceError:true,onLoadingFinish:true,onLoadingProgress:true,onLoadingStart:true,onHttpError:true,onMessage:true,onOpenWindow:true,onScroll:true,onShouldStartLoadWithRequest:true}))};var _default=exports.default=NativeComponentRegistry.get(nativeComponentName,function(){return __INTERNAL_VIEW_CONFIG;});var Commands=exports.Commands={goBack:function goBack(ref){dispatchCommand(ref,"goBack",[]);},goForward:function goForward(ref){dispatchCommand(ref,"goForward",[]);},reload:function reload(ref){dispatchCommand(ref,"reload",[]);},stopLoading:function stopLoading(ref){dispatchCommand(ref,"stopLoading",[]);},injectJavaScript:function injectJavaScript(ref,javascript){dispatchCommand(ref,"injectJavaScript",[javascript]);},requestFocus:function requestFocus(ref){dispatchCommand(ref,"requestFocus",[]);},postMessage:function postMessage(ref,data){dispatchCommand(ref,"postMessage",[data]);},loadUrl:function loadUrl(ref,url){dispatchCommand(ref,"loadUrl",[url]);},clearFormData:function clearFormData(ref){dispatchCommand(ref,"clearFormData",[]);},clearCache:function clearCache(ref,includeDiskFiles){dispatchCommand(ref,"clearCache",[includeDiskFiles]);},clearHistory:function clearHistory(ref){dispatchCommand(ref,"clearHistory",[]);}};
 \ No newline at end of file
-+var _interopRequireDefault=require("@babel/runtime/helpers/interopRequireDefault");Object.defineProperty(exports,"__esModule",{value:true});exports.default=exports.__INTERNAL_VIEW_CONFIG=exports.Commands=void 0;var _codegenNativeComponent=_interopRequireDefault(require("react-native/Libraries/Utilities/codegenNativeComponent"));var _codegenNativeCommands=_interopRequireDefault(require("react-native/Libraries/Utilities/codegenNativeCommands"));var NativeComponentRegistry=require('react-native/Libraries/NativeComponent/NativeComponentRegistry');var _require=require('react-native/Libraries/NativeComponent/ViewConfigIgnore'),ConditionallyIgnoredEventHandlers=_require.ConditionallyIgnoredEventHandlers;var _require2=require("react-native/Libraries/ReactNative/RendererProxy"),dispatchCommand=_require2.dispatchCommand;var nativeComponentName='RNCWebView';var __INTERNAL_VIEW_CONFIG=exports.__INTERNAL_VIEW_CONFIG={uiViewClassName:'RNCWebView',directEventTypes:{topContentSizeChange:{registrationName:'onContentSizeChange'},topRenderProcessGone:{registrationName:'onRenderProcessGone'},topContentProcessDidTerminate:{registrationName:'onContentProcessDidTerminate'},topCustomMenuSelection:{registrationName:'onCustomMenuSelection'},topFileDownload:{registrationName:'onFileDownload'},topLoadingError:{registrationName:'onLoadingError'},topLoadingSubResourceError:{registrationName:'onLoadingSubResourceError'},topLoadingFinish:{registrationName:'onLoadingFinish'},topLoadingProgress:{registrationName:'onLoadingProgress'},topLoadingStart:{registrationName:'onLoadingStart'},topHttpError:{registrationName:'onHttpError'},topMessage:{registrationName:'onMessage'},topOpenWindow:{registrationName:'onOpenWindow'},topScroll:{registrationName:'onScroll'},topShouldStartLoadWithRequest:{registrationName:'onShouldStartLoadWithRequest'}},validAttributes:Object.assign({allowFileAccess:true,allowsProtectedMedia:true,allowsFullscreenVideo:true,androidLayerType:true,cacheMode:true,domStorageEnabled:true,downloadingMessage:true,forceDarkOn:true,geolocationEnabled:true,lackPermissionToDownloadMessage:true,messagingModuleName:true,minimumFontSize:true,mixedContentMode:true,nestedScrollEnabled:true,overScrollMode:true,saveFormDataDisabled:true,scalesPageToFit:true,setBuiltInZoomControls:true,setDisplayZoomControls:true,setSupportMultipleWindows:true,textZoom:true,thirdPartyCookiesEnabled:true,hasOnScroll:true,allowingReadAccessToURL:true,allowsBackForwardNavigationGestures:true,allowsInlineMediaPlayback:true,allowsPictureInPictureMediaPlayback:true,allowsAirPlayForMediaPlayback:true,allowsLinkPreview:true,automaticallyAdjustContentInsets:true,autoManageStatusBarEnabled:true,bounces:true,contentInset:true,contentInsetAdjustmentBehavior:true,contentMode:true,dataDetectorTypes:true,decelerationRate:true,directionalLockEnabled:true,enableApplePay:true,hideKeyboardAccessoryView:true,keyboardDisplayRequiresUserAction:true,limitsNavigationsToAppBoundDomains:true,mediaCapturePermissionGrantType:true,pagingEnabled:true,pullToRefreshEnabled:true,refreshControlLightMode:true,removeIosKeyboardObserver:true,scrollEnabled:true,sharedCookiesEnabled:true,textInteractionEnabled:true,useSharedProcessPool:true,menuItems:true,suppressMenuItems:true,hasOnFileDownload:true,fraudulentWebsiteWarningEnabled:true,allowFileAccessFromFileURLs:true,allowUniversalAccessFromFileURLs:true,applicationNameForUserAgent:true,dataStoreIdentifier:true,basicAuthCredential:true,cacheEnabled:true,incognito:true,injectedJavaScript:true,injectedJavaScriptBeforeContentLoaded:true,injectedJavaScriptForMainFrameOnly:true,injectedJavaScriptBeforeContentLoadedForMainFrameOnly:true,javaScriptCanOpenWindowsAutomatically:true,javaScriptEnabled:true,webviewDebuggingEnabled:true,mediaPlaybackRequiresUserAction:true,messagingEnabled:true,hasOnOpenWindowEvent:true,showsHorizontalScrollIndicator:true,showsVerticalScrollIndicator:true,indicatorStyle:true,newSource:true,userAgent:true,injectedJavaScriptObject:true,paymentRequestEnabled:true},ConditionallyIgnoredEventHandlers({onContentSizeChange:true,onRenderProcessGone:true,onContentProcessDidTerminate:true,onCustomMenuSelection:true,onFileDownload:true,onLoadingError:true,onLoadingSubResourceError:true,onLoadingFinish:true,onLoadingProgress:true,onLoadingStart:true,onHttpError:true,onMessage:true,onOpenWindow:true,onScroll:true,onShouldStartLoadWithRequest:true}))};var _default=exports.default=NativeComponentRegistry.get(nativeComponentName,function(){return __INTERNAL_VIEW_CONFIG;});var Commands=exports.Commands={goBack:function goBack(ref){dispatchCommand(ref,"goBack",[]);},goForward:function goForward(ref){dispatchCommand(ref,"goForward",[]);},reload:function reload(ref){dispatchCommand(ref,"reload",[]);},stopLoading:function stopLoading(ref){dispatchCommand(ref,"stopLoading",[]);},injectJavaScript:function injectJavaScript(ref,javascript){dispatchCommand(ref,"injectJavaScript",[javascript]);},requestFocus:function requestFocus(ref){dispatchCommand(ref,"requestFocus",[]);},postMessage:function postMessage(ref,data){dispatchCommand(ref,"postMessage",[data]);},loadUrl:function loadUrl(ref,url){dispatchCommand(ref,"loadUrl",[url]);},clearFormData:function clearFormData(ref){dispatchCommand(ref,"clearFormData",[]);},clearCache:function clearCache(ref,includeDiskFiles){dispatchCommand(ref,"clearCache",[includeDiskFiles]);},clearHistory:function clearHistory(ref){dispatchCommand(ref,"clearHistory",[]);}};
++var _interopRequireDefault=require("@babel/runtime/helpers/interopRequireDefault");Object.defineProperty(exports,"__esModule",{value:true});exports.default=exports.__INTERNAL_VIEW_CONFIG=exports.Commands=void 0;var _codegenNativeComponent=_interopRequireDefault(require("react-native/Libraries/Utilities/codegenNativeComponent"));var _codegenNativeCommands=_interopRequireDefault(require("react-native/Libraries/Utilities/codegenNativeCommands"));var NativeComponentRegistry=require('react-native/Libraries/NativeComponent/NativeComponentRegistry');var _require=require('react-native/Libraries/NativeComponent/ViewConfigIgnore'),ConditionallyIgnoredEventHandlers=_require.ConditionallyIgnoredEventHandlers;var _require2=require("react-native/Libraries/ReactNative/RendererProxy"),dispatchCommand=_require2.dispatchCommand;var nativeComponentName='RNCWebView';var __INTERNAL_VIEW_CONFIG=exports.__INTERNAL_VIEW_CONFIG={uiViewClassName:'RNCWebView',directEventTypes:{topContentSizeChange:{registrationName:'onContentSizeChange'},topRenderProcessGone:{registrationName:'onRenderProcessGone'},topContentProcessDidTerminate:{registrationName:'onContentProcessDidTerminate'},topCustomMenuSelection:{registrationName:'onCustomMenuSelection'},topFileDownload:{registrationName:'onFileDownload'},topLoadingError:{registrationName:'onLoadingError'},topLoadingSubResourceError:{registrationName:'onLoadingSubResourceError'},topLoadingFinish:{registrationName:'onLoadingFinish'},topLoadingProgress:{registrationName:'onLoadingProgress'},topLoadingStart:{registrationName:'onLoadingStart'},topHttpError:{registrationName:'onHttpError'},topMessage:{registrationName:'onMessage'},topOpenWindow:{registrationName:'onOpenWindow'},topScroll:{registrationName:'onScroll'},topShouldStartLoadWithRequest:{registrationName:'onShouldStartLoadWithRequest'}},validAttributes:Object.assign({allowFileAccess:true,allowsProtectedMedia:true,allowsFullscreenVideo:true,androidLayerType:true,cacheMode:true,domStorageEnabled:true,downloadingMessage:true,forceDarkOn:true,geolocationEnabled:true,lackPermissionToDownloadMessage:true,messagingModuleName:true,minimumFontSize:true,mixedContentMode:true,nestedScrollEnabled:true,overScrollMode:true,saveFormDataDisabled:true,scalesPageToFit:true,setBuiltInZoomControls:true,setDisplayZoomControls:true,setSupportMultipleWindows:true,textZoom:true,thirdPartyCookiesEnabled:true,hasOnScroll:true,allowingReadAccessToURL:true,allowsBackForwardNavigationGestures:true,allowsInlineMediaPlayback:true,allowsPictureInPictureMediaPlayback:true,allowsAirPlayForMediaPlayback:true,allowsLinkPreview:true,automaticallyAdjustContentInsets:true,autoManageStatusBarEnabled:true,bounces:true,contentInset:true,contentInsetAdjustmentBehavior:true,contentMode:true,dataDetectorTypes:true,decelerationRate:true,directionalLockEnabled:true,enableApplePay:true,hideKeyboardAccessoryView:true,keyboardDisplayRequiresUserAction:true,limitsNavigationsToAppBoundDomains:true,mediaCapturePermissionGrantType:true,pagingEnabled:true,pullToRefreshEnabled:true,refreshControlLightMode:true,removeIosKeyboardObserver:true,scrollEnabled:true,sharedCookiesEnabled:true,textInteractionEnabled:true,useSharedProcessPool:true,menuItems:true,suppressMenuItems:true,hasOnFileDownload:true,fraudulentWebsiteWarningEnabled:true,allowFileAccessFromFileURLs:true,allowUniversalAccessFromFileURLs:true,applicationNameForUserAgent:true,dataStoreIdentifier:true,isolatedBridgeEvent:true,basicAuthCredential:true,cacheEnabled:true,incognito:true,injectedJavaScript:true,injectedJavaScriptBeforeContentLoaded:true,injectedJavaScriptForMainFrameOnly:true,injectedJavaScriptBeforeContentLoadedForMainFrameOnly:true,javaScriptCanOpenWindowsAutomatically:true,javaScriptEnabled:true,webviewDebuggingEnabled:true,mediaPlaybackRequiresUserAction:true,messagingEnabled:true,hasOnOpenWindowEvent:true,showsHorizontalScrollIndicator:true,showsVerticalScrollIndicator:true,indicatorStyle:true,newSource:true,userAgent:true,injectedJavaScriptObject:true,paymentRequestEnabled:true},ConditionallyIgnoredEventHandlers({onContentSizeChange:true,onRenderProcessGone:true,onContentProcessDidTerminate:true,onCustomMenuSelection:true,onFileDownload:true,onLoadingError:true,onLoadingSubResourceError:true,onLoadingFinish:true,onLoadingProgress:true,onLoadingStart:true,onHttpError:true,onMessage:true,onOpenWindow:true,onScroll:true,onShouldStartLoadWithRequest:true}))};var _default=exports.default=NativeComponentRegistry.get(nativeComponentName,function(){return __INTERNAL_VIEW_CONFIG;});var Commands=exports.Commands={goBack:function goBack(ref){dispatchCommand(ref,"goBack",[]);},goForward:function goForward(ref){dispatchCommand(ref,"goForward",[]);},reload:function reload(ref){dispatchCommand(ref,"reload",[]);},stopLoading:function stopLoading(ref){dispatchCommand(ref,"stopLoading",[]);},injectJavaScript:function injectJavaScript(ref,javascript){dispatchCommand(ref,"injectJavaScript",[javascript]);},requestFocus:function requestFocus(ref){dispatchCommand(ref,"requestFocus",[]);},postMessage:function postMessage(ref,data){dispatchCommand(ref,"postMessage",[data]);},loadUrl:function loadUrl(ref,url){dispatchCommand(ref,"loadUrl",[url]);},clearFormData:function clearFormData(ref){dispatchCommand(ref,"clearFormData",[]);},clearCache:function clearCache(ref,includeDiskFiles){dispatchCommand(ref,"clearCache",[includeDiskFiles]);},clearHistory:function clearHistory(ref){dispatchCommand(ref,"clearHistory",[]);}};
 \ No newline at end of file
 diff --git a/node_modules/react-native-webview/lib/WebViewTypes.d.ts b/node_modules/react-native-webview/lib/WebViewTypes.d.ts
-index f666e81..758d366 100644
+index f666e81..614f685 100644
 --- a/node_modules/react-native-webview/lib/WebViewTypes.d.ts
 +++ b/node_modules/react-native-webview/lib/WebViewTypes.d.ts
-@@ -1108,6 +1108,7 @@ export interface WebViewSharedProps extends ViewProps {
+@@ -1108,6 +1108,8 @@ export interface WebViewSharedProps extends ViewProps {
      /**
       * Append to the existing user-agent. Overridden if `userAgent` is set.
       */
 +    dataStoreIdentifier?: string;
++    isolatedBridgeEvent?: string;
      applicationNameForUserAgent?: string;
      /**
       * An object that specifies the credentials of a user to be used for basic authentication.
 diff --git a/node_modules/react-native-webview/src/RNCWebViewNativeComponent.ts b/node_modules/react-native-webview/src/RNCWebViewNativeComponent.ts
-index ca3af15..443506d 100644
+index ca3af15..b2d0fbc 100644
 --- a/node_modules/react-native-webview/src/RNCWebViewNativeComponent.ts
 +++ b/node_modules/react-native-webview/src/RNCWebViewNativeComponent.ts
-@@ -230,6 +230,7 @@ export interface NativeProps extends ViewProps {
+@@ -230,6 +230,8 @@ export interface NativeProps extends ViewProps {
    allowFileAccessFromFileURLs?: boolean;
    allowUniversalAccessFromFileURLs?: boolean;
    applicationNameForUserAgent?: string;
 +  dataStoreIdentifier?: string;
++  isolatedBridgeEvent?: string;
    basicAuthCredential?: Readonly<{
      username: string;
      password: string;
 diff --git a/node_modules/react-native-webview/src/WebViewTypes.ts b/node_modules/react-native-webview/src/WebViewTypes.ts
-index 4e7247f..11b2846 100644
+index 4e7247f..62f1585 100644
 --- a/node_modules/react-native-webview/src/WebViewTypes.ts
 +++ b/node_modules/react-native-webview/src/WebViewTypes.ts
-@@ -1337,6 +1337,12 @@ export interface WebViewSharedProps extends ViewProps {
+@@ -1337,6 +1337,20 @@ export interface WebViewSharedProps extends ViewProps {
    /**
     * Append to the existing user-agent. Overridden if `userAgent` is set.
     */
@@ -102,6 +223,14 @@ index 4e7247f..11b2846 100644
 +   * Read once when the native view is created. Ignored on older iOS (default store is used).
 +   */
 +  dataStoreIdentifier?: string;
++
++  /**
++   * iOS 14+: run the messaging bridge and the history watcher in a separate WKContentWorld so the page sees no
++   * window.webkit / window.ReactNativeWebView and history.pushState is not patched. Page-world scripts send
++   * messages with document.dispatchEvent(new CustomEvent(isolatedBridgeEvent, { detail: string })).
++   * [A-Za-z0-9_-]{8,64}; read when the native view is created.
++   */
++  isolatedBridgeEvent?: string;
 +
    applicationNameForUserAgent?: string;
  

@@ -15,6 +15,7 @@ const TOTAL_TIMEOUT_MS = 60_000;
 /** Chờ trang gọi doanh thu + trang đầu danh sách video tối đa bấy nhiêu rồi làm tiếp với những gì đã có */
 const MAIN_APIS_TIMEOUT_MS = 25_000;
 const PROGRAMS_GRACE_MS = 3_000;
+const CAPTURE_TIMEOUT_MS = 35_000;
 
 const pathEnds = (url: string, suffix: string) => {
   try {
@@ -79,13 +80,15 @@ export function StudioRefresher({
     mark('đọc');
     onStep?.('Đang đọc doanh thu, lượt xem và danh sách video…');
     const latest = new Map<string, string>();
+    let insightUrl: string | undefined;
     for (const u of seen.current) {
       const path = new URL(u).pathname;
-      if (!/\/data\/insight\/?$/.test(path)) latest.set(path, u);
+      if (/\/data\/insight\/?$/.test(path)) insightUrl = u;
+      else latest.set(path, u);
     }
-    web.current?.injectJavaScript(captureScript(ev, [...latest.values()]));
-    // Phòng khi script lỗi và không gửi 'enrich' về
-    later(() => complete(), 20_000);
+    web.current?.injectJavaScript(captureScript(ev, [...latest.values()], insightUrl));
+    // Phòng khi script lỗi và không gửi 'enrich' về (tối đa 9 trang video lần lượt, mỗi trang ~1–2s)
+    later(() => complete(), CAPTURE_TIMEOUT_MS);
   };
 
   const complete = () => {

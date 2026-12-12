@@ -50,51 +50,65 @@ true;`;
 
 const MAX_POST_PAGES = 10;
 const POSTS_MAX_AGE_DAYS = 45;
-const POST_PAGES_PARALLEL = 3;
 const VIEW_DAYS = 31;
 
 /**
  * Giống ENRICH_SCRIPT của bản desktop (main/tiktok/session.ts), thêm bước gọi lại `urls` (API trang đã gọi) vì app
  * không bọc fetch của trang để đọc lén response. Mọi body gửi về dạng 'resp', xong thì 'enrich'.
+ * Nhịp gọi cố giống người dùng: không dồn request cùng lúc, trang video tải lần lượt có giãn cách ngẫu nhiên,
+ * locale/aid lấy từ chính request của trang. insightUrl: URL lượt xem trang đã gọi (nếu có) – dùng làm mẫu.
  */
-export const captureScript = (ev: string, urls: string[]) => `(async () => {
+export const captureScript = (ev: string, urls: string[], insightUrl?: string) => `(async () => {
   ${POST(ev)}
   // Gửi nguyên chuỗi JSON (không parse + stringify lại trong trang: body có thể tới vài MB)
   const send = (url, text) => {
     if (text && text.length <= 4000000 && /^\\s*\\{/.test(text)) post('{"type":"resp","url":' + JSON.stringify(url) + ',"body":' + text + '}');
   };
+  const sleep = (a, b) => new Promise((r) => setTimeout(r, a + Math.random() * (b - a)));
   const getText = async (url) => { const t = await (await fetch(url, { credentials: 'include' })).text(); send(url, t); return t; };
   const getJson = async (url) => JSON.parse(await getText(url));
   const urls = ${JSON.stringify(urls)};
-  const again = Promise.all(urls.map((u) => getText(u).catch(() => null)));
+  const insightUrl = ${JSON.stringify(insightUrl ?? null)};
+  // Tham số chung lấy từ request của chính trang (ngôn ngữ giao diện của tài khoản), thiếu mới dùng mặc định
+  const param = (k) => {
+    for (const u of urls) { try { const v = new URL(u).searchParams.get(k); if (v) return v; } catch (e) {} }
+    return null;
+  };
+  const locale = param('locale') || document.documentElement.lang || 'en';
+  const aid = param('aid') || '1988';
+
+  // 1. Gọi lại các API trang đã gọi – lệch nhau ngẫu nhiên thay vì cùng một lúc
+  let delay = 0;
+  const again = Promise.all(urls.map((u) => { delay += 120 + Math.random() * 380; const d = delay; return sleep(d, d).then(() => getText(u)).catch(() => null); }));
+
+  // 2. Lượt xem đủ ${VIEW_DAYS} ngày (trang chỉ tải 16 ngày)
   const insight = (async () => {
-    const u = new URL('/aweme/v2/data/insight/', location.origin);
-    u.searchParams.set('aid', '1988');
-    u.searchParams.set('locale', 'en');
+    await sleep(300, 900);
+    const u = new URL(insightUrl || '/aweme/v2/data/insight/', location.origin);
+    if (!insightUrl) { u.searchParams.set('aid', aid); u.searchParams.set('locale', locale); }
     u.searchParams.set('type_requests', JSON.stringify([{ insigh_type: 'vv_history', days: ${VIEW_DAYS}, end_days: 1 }]));
     return (await getJson(u.toString())).status_code === 0;
   })().catch(() => false);
+
+  // 3. Các trang tiếp theo của danh sách video: lần lượt từng trang, nghỉ ngẫu nhiên giữa các trang (như người bấm)
   const posts = (async () => {
     const orig = urls.find((n) => n.includes('/m10n_center/reward_analytics_per_post'));
     if (!orig) return 0;
     const cutoff = Date.now() - ${POSTS_MAX_AGE_DAYS} * 864e5;
     const pageUrl = (page) => { const u = new URL(orig); u.searchParams.set('page', String(page)); return u.toString(); };
-    let next = 2, loaded = 0;
-    while (next <= ${MAX_POST_PAGES}) {
-      const batch = [];
-      for (let i = 0; i < ${POST_PAGES_PARALLEL} && next <= ${MAX_POST_PAGES}; i++) batch.push(next++);
-      const results = await Promise.all(batch.map((p) => getJson(pageUrl(p)).catch(() => null)));
-      let done = false;
-      for (const j of results) {
-        const list = (j && j.video_analytics_video_list) || [];
-        if (!j || j.status_code !== 0 || !j.has_more || !list.length) done = true;
-        else if (Math.min(...list.map((v) => v.publish_date_unix_time || Infinity)) * 1000 < cutoff) done = true;
-        if (list.length) loaded++;
-      }
-      if (done) break;
+    let loaded = 0;
+    // Trang đánh số từ 1 (page=0 và page=1 cùng là 10 video đầu, trang đã tự tải) → bắt đầu từ trang 2
+    for (let page = 2; page <= ${MAX_POST_PAGES}; page++) {
+      await sleep(400, 1200);
+      const j = await getJson(pageUrl(page)).catch(() => null);
+      const list = (j && j.video_analytics_video_list) || [];
+      if (list.length) loaded++;
+      if (!j || j.status_code !== 0 || !j.has_more || !list.length) break;
+      if (Math.min(...list.map((v) => v.publish_date_unix_time || Infinity)) * 1000 < cutoff) break;
     }
     return loaded;
   })().catch(() => 0);
+
   // Mọi link avatar trên trang (src, srcset). App chọn link khớp mã avatar của chính kênh (API user) – trang có thể
   // có avatar người khác (thông báo, bình luận…).
   const avatars = [];

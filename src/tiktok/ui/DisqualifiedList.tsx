@@ -1,5 +1,5 @@
 import React from 'react';
-import { FlatList, Linking, Modal, Platform, SafeAreaView, Share, StyleSheet, Text, View } from 'react-native';
+import { FlatList, Image, Linking, Modal, Platform, SafeAreaView, Share, StyleSheet, Text, View } from 'react-native';
 import type { DisqualifiedVideo } from '../../core';
 import { dateTime } from '../format';
 import { Btn, C, ui } from './theme';
@@ -44,21 +44,25 @@ export function DisqualifiedList({
             ItemSeparatorComponent={Separator}
             renderItem={({ item: v }) => (
               <View style={s.item}>
-                <Text style={s.date}>
-                  {dateTime(v.disqualifiedAt)}
-                  {v.approx ? ' *' : ''}
-                  <Text style={ui.sub}>{v.approx ? '  ước tính theo ngày đăng' : '  lúc app phát hiện'}</Text>
-                </Text>
-                <Text style={[s.videoTitle, !v.title && s.dim]} numberOfLines={3}>
-                  {v.title || v.id}
-                </Text>
-                {!!v.reason && <Text style={s.reason}>Lý do: {v.reason}</Text>}
-                {!!v.url && (
-                  <View style={s.actions}>
-                    <Btn label="Mở video" small onPress={() => Linking.openURL(v.url!)} />
-                    <Btn label="Chia sẻ / chép link" small onPress={() => Share.share(Platform.OS === 'ios' ? { url: v.url! } : { message: v.url! })} />
-                  </View>
-                )}
+                {/* Ảnh bìa đã tải sẵn (data URL). Không cho <Image> tải link CDN: không đi qua proxy → lộ IP thật */}
+                {v.thumb ? <Image source={{ uri: v.thumb }} style={s.thumb} accessibilityIgnoresInvertColors /> : <View style={s.thumb} />}
+                <View style={s.body}>
+                  <Text style={s.date}>
+                    {dateTime(v.disqualifiedAt)}
+                    {v.approx ? ' *' : ''}
+                    <Text style={ui.sub}>{v.approx ? '  ước tính theo ngày đăng' : '  lúc app phát hiện'}</Text>
+                  </Text>
+                  <Text style={[s.videoTitle, !v.title && s.dim]} numberOfLines={3}>
+                    {v.title || v.id}
+                  </Text>
+                  {!!v.reason && <Text style={s.reason}>Lý do: {v.reason}</Text>}
+                  {!!v.url && (
+                    <View style={s.actions}>
+                      <Btn label="Mở video" small onPress={() => Linking.openURL(v.url!)} />
+                      <Btn label="Chia sẻ / chép link" small onPress={() => Share.share(Platform.OS === 'ios' ? { url: v.url! } : { message: v.url! })} />
+                    </View>
+                  )}
+                </View>
               </View>
             )}
           />
@@ -88,7 +92,9 @@ const s = StyleSheet.create({
   pad: { padding: 16 },
   list: { padding: 16, paddingBottom: 40 },
   note: { marginBottom: 12 },
-  item: { paddingVertical: 10, gap: 4 },
+  item: { flexDirection: 'row', paddingVertical: 10, gap: 12 },
+  thumb: { width: 54, height: 96, borderRadius: 6, backgroundColor: C.bg4 },
+  body: { flex: 1, minWidth: 0, gap: 4 },
   sep: { height: 1, backgroundColor: C.line },
   date: { color: C.text2, fontSize: 12.5, fontVariant: ['tabular-nums'] },
   videoTitle: { color: C.text, fontSize: 13.5, lineHeight: 19 },

@@ -207,11 +207,18 @@ RCT_EXPORT_METHOD(hasSession : (NSString *)uuid resolve : (RCTPromiseResolveBloc
   }];
 }
 
-/// Tải avatar (link CDN đã ký) → "data:image/jpeg;base64,…" 96×96, cắt vuông ở giữa (giống nativeImage ở bản desktop).
-/// Đi qua proxy của kho `uuid` nếu kho có proxy (không lộ IP thật). null nếu lỗi.
+/// Tải ảnh (link CDN đã ký) → "data:image/jpeg;base64,…" cỡ width×height, phủ kín + cắt phần thừa ở giữa.
+/// Đi qua proxy của kho `uuid` nếu kho có proxy (không lộ IP thật). requireProxy: kho phải có proxy, không có thì
+/// không tải (tài khoản dùng proxy mà proxy chưa gắn được → thà không có ảnh còn hơn tải bằng IP thật). null nếu lỗi.
 /// userAgent: UA của WebView (Safari) – mặc định NSURLSession gửi "TiktokRewards/… CFNetwork/…" (lộ tên app).
-RCT_EXPORT_METHOD(fetchAvatar : (NSString *)urlString storeId : (NSString *)uuid userAgent : (NSString *)ua resolve : (
-                      RCTPromiseResolveBlock)resolve reject : (RCTPromiseRejectBlock)reject)
+- (void)fetchImage:(NSString *)urlString
+           storeId:(NSString *)uuid
+         userAgent:(NSString *)ua
+             width:(CGFloat)width
+            height:(CGFloat)height
+           quality:(CGFloat)quality
+      requireProxy:(BOOL)requireProxy
+           resolve:(RCTPromiseResolveBlock)resolve
 {
   NSURL *url = [NSURL URLWithString:urlString];
   if (!url || ![url.scheme isEqualToString:@"https"]) {
@@ -228,6 +235,10 @@ RCT_EXPORT_METHOD(fetchAvatar : (NSString *)urlString storeId : (NSString *)uuid
       session = [NSURLSession sessionWithConfiguration:conf];
       own = YES;
     }
+  }
+  if (requireProxy && !own) {
+    resolve([NSNull null]);
+    return;
   }
   NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url
                                                      cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
@@ -249,20 +260,19 @@ RCT_EXPORT_METHOD(fetchAvatar : (NSString *)urlString storeId : (NSString *)uuid
                   resolve([NSNull null]);
                   return;
                 }
-                const CGFloat side = 96;
-                CGFloat scale = MAX(side / img.size.width, side / img.size.height);
+                CGFloat scale = MAX(width / img.size.width, height / img.size.height);
                 CGSize drawn = CGSizeMake(img.size.width * scale, img.size.height * scale);
                 UIGraphicsImageRendererFormat *fmt = [UIGraphicsImageRendererFormat defaultFormat];
                 fmt.scale = 1;
                 fmt.opaque = YES;
-                UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(side, side)
+                UIGraphicsImageRenderer *renderer = [[UIGraphicsImageRenderer alloc] initWithSize:CGSizeMake(width, height)
                                                                                            format:fmt];
                 NSData *jpeg = [renderer
-                    JPEGDataWithCompressionQuality:0.85
+                    JPEGDataWithCompressionQuality:quality
                                            actions:^(UIGraphicsImageRendererContext *ctx) {
                                              [[UIColor colorWithWhite:0.15 alpha:1] setFill];
-                                             [ctx fillRect:CGRectMake(0, 0, side, side)];
-                                             [img drawInRect:CGRectMake((side - drawn.width) / 2, (side - drawn.height) / 2,
+                                             [ctx fillRect:CGRectMake(0, 0, width, height)];
+                                             [img drawInRect:CGRectMake((width - drawn.width) / 2, (height - drawn.height) / 2,
                                                                         drawn.width, drawn.height)];
                                            }];
                 if (!jpeg) {
@@ -274,6 +284,20 @@ RCT_EXPORT_METHOD(fetchAvatar : (NSString *)urlString storeId : (NSString *)uuid
   if (own) {
     [session finishTasksAndInvalidate];
   }
+}
+
+/// Avatar 96×96 cắt vuông ở giữa (giống nativeImage ở bản desktop)
+RCT_EXPORT_METHOD(fetchAvatar : (NSString *)urlString storeId : (NSString *)uuid userAgent : (NSString *)ua resolve : (
+                      RCTPromiseResolveBlock)resolve reject : (RCTPromiseRejectBlock)reject)
+{
+  [self fetchImage:urlString storeId:uuid userAgent:ua width:96 height:96 quality:0.85 requireProxy:NO resolve:resolve];
+}
+
+/// Ảnh bìa video 90×160 (dọc 9:16) cho danh sách video bị loại
+RCT_EXPORT_METHOD(fetchThumb : (NSString *)urlString storeId : (NSString *)uuid userAgent : (NSString *)ua requireProxy : (
+                      BOOL)requireProxy resolve : (RCTPromiseResolveBlock)resolve reject : (RCTPromiseRejectBlock)reject)
+{
+  [self fetchImage:urlString storeId:uuid userAgent:ua width:90 height:160 quality:0.75 requireProxy:requireProxy resolve:resolve];
 }
 
 /// Xoá toàn bộ cookie/dữ liệu của kho rồi xoá luôn kho. WebView dùng kho phải đã đóng.

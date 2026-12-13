@@ -112,6 +112,17 @@ describe('parseStudioResponses', () => {
     expect(r.eligibleIds).toEqual(['7714369265872145686']);
   });
 
+  it('video bị loại: lấy link ảnh bìa (chỉ https)', () => {
+    const thumb = 'https://p16-common-sign.tiktokcdn-eu.com/tos-no1a-p-0037-no/abc~tplv-tiktokx-origin.image?x-expires=1&x-signature=x';
+    const r = parseStudioResponses([
+      perPost(0, [
+        { ...video('7714369265872145001', 'B', '2026-11-30', true), video_thumbnail: thumb },
+        { ...video('7714369265872145002', 'C', '2026-11-29', true), video_thumbnail: 'http://insecure/x.jpg' },
+      ]),
+    ]);
+    expect(r.punished?.map((v) => v.thumbUrl)).toEqual([thumb, undefined]);
+  });
+
   it('không có danh sách video → punished undefined (giữ dữ liệu cũ)', () => {
     expect(parseStudioResponses([rewardAnalytics]).punished).toBeUndefined();
   });

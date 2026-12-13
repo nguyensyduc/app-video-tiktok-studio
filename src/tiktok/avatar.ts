@@ -11,7 +11,7 @@ export const avatarKeyOf = (url: string) => {
   }
 };
 
-const isTiktokCdn = (url: string) => {
+export const isTiktokCdn = (url: string) => {
   try {
     const u = new URL(url);
     return u.protocol === 'https:' && /(^|\.)tiktokcdn(-[a-z]+)?\.com$/.test(u.hostname);

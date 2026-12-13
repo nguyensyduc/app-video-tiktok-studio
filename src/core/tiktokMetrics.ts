@@ -125,6 +125,7 @@ export function mergeParsed(prev: ChannelData | undefined, parsed: ParsedStudio,
         publishedAt: v.publishedAt ?? old?.publishedAt,
         disqualifiedAt: old?.disqualifiedAt ?? (estimated ? v.publishedAt! : now),
         ...(old ? (old.approx ? { approx: true } : {}) : estimated ? { approx: true } : {}),
+        ...(old?.thumb ? { thumb: old.thumb } : {}),
       });
     }
   }

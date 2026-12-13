@@ -165,6 +165,14 @@ describe('mergeParsed', () => {
       expect(r.disqualified).toEqual([]);
     });
 
+    it('giữ ảnh bìa đã tải qua các lần làm mới', () => {
+      const first = mergeParsed(undefined, { daily: [], punished: [v('a', now - DAY)], eligibleIds: [] }, now - DAY);
+      const thumb = 'data:image/jpeg;base64,AAAA';
+      const withThumb = { ...first, disqualified: first.disqualified.map((x) => ({ ...x, thumb })) };
+      const r = mergeParsed(withThumb, { daily: [], punished: [v('a', now - DAY)], eligibleIds: [] }, now);
+      expect(r.disqualified[0].thumb).toBe(thumb);
+    });
+
     it('lần này không đọc được danh sách video → giữ danh sách cũ', () => {
       const first = mergeParsed(undefined, { daily: [], punished: [v('a', now - DAY)], eligibleIds: [] }, now - DAY);
       expect(mergeParsed(first, { daily: [] }, now).disqualified).toHaveLength(1);

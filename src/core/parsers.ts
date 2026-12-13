@@ -8,7 +8,8 @@ import type { DailyEarning, DailyViews, ParsedStudio } from './tiktok';
  *      daily_estimated_income[] = { time (giây, 0h UTC), money: { units, nanos, currency } } – 120 ngày
  *  - /tiktok/v1/creator/m10n_center/reward_analytics_per_post (phân trang, 10 video/trang, mới nhất trước)
  *      video_analytics_video_list[] = { video_id_str, video_name, publish_date_unix_time, views,
- *        est_rewards: { units, nanos }, video_analytics_programs: [{ m10n_program, is_punished }] }
+ *        video_thumbnail (link ảnh bìa đã ký), est_rewards: { units, nanos },
+ *        video_analytics_programs: [{ m10n_program, is_punished }] }
  *  - /aweme/v2/data/insight/?type_requests=[{"insigh_type":"vv_history","days":N,"end_days":E}]
  *      vv_history[] = { status, value } – N ngày, phần tử cuối là ngày (hôm nay − E); status ≠ 0: chưa có số
  *  - /tiktokstudio/api/web/user → userBaseInfo.UserProfile.UserBase.{ UniqId, NickName }
@@ -100,6 +101,9 @@ function parsePerPost(body: Obj, out: ParsedStudio, seen: Set<string>) {
         title: typeof v.video_name === 'string' ? v.video_name.slice(0, 500) : '',
         ...(publishedSec != null ? { publishedAt: publishedSec * 1000 } : {}),
         url: `https://www.tiktok.com/video/${id}`,
+        ...(typeof v.video_thumbnail === 'string' && /^https:\/\//.test(v.video_thumbnail) && v.video_thumbnail.length <= 2000
+          ? { thumbUrl: v.video_thumbnail }
+          : {}),
       });
     } else {
       out.eligibleIds.push(id);

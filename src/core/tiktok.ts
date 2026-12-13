@@ -46,6 +46,9 @@ export const DailyViewsSchema = z.object({
 });
 export type DailyViews = z.infer<typeof DailyViewsSchema>;
 
+/** Giới hạn độ dài data URL ảnh bìa (ảnh 90×160 thường ~10 000 ký tự) */
+export const THUMB_MAX_CHARS = 40_000;
+
 export const DisqualifiedVideoSchema = z.object({
   id: z.string().max(64),
   title: z.string().max(500).default(''),
@@ -59,6 +62,8 @@ export const DisqualifiedVideoSchema = z.object({
   publishedAt: z.number().optional(),
   reason: z.string().max(500).optional(),
   url: z.string().max(500).optional(),
+  /** Ảnh bìa JPEG nhỏ (data URL, tải qua proxy của tài khoản – xem thumbs.ts). Link gốc đã ký, hết hạn sau vài giờ. */
+  thumb: z.string().max(THUMB_MAX_CHARS).regex(/^data:image\/jpeg;base64,/).optional(),
 });
 export type DisqualifiedVideo = z.infer<typeof DisqualifiedVideoSchema>;
 
@@ -138,6 +143,8 @@ export interface PunishedVideo {
   title: string;
   publishedAt?: number;
   url?: string;
+  /** Link ảnh bìa trên CDN TikTok (đã ký, hết hạn sau vài giờ) */
+  thumbUrl?: string;
 }
 
 export interface ParsedStudio {

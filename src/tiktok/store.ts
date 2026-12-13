@@ -15,6 +15,7 @@ import { avatarKeyOf, downloadAvatar, imageIdOf, pickAvatar } from './avatar';
 import { applyProxy, hasSession, multiAccountSupported, removeStore, setProxyPassword, storeIdOf } from './native';
 import { nativeConfigOf } from './proxy';
 import { planRefetch, type RefetchPlan } from './refetch';
+import { downloadThumb, thumbsToFetch } from './thumbs';
 import type { RefreshResult } from './StudioRefresher';
 
 /**
@@ -34,6 +35,8 @@ const DEFAULT_LABEL = /^(Kênh \d+|Tài khoản mới)$/;
 const NO_DATA = 'Không đọc được số liệu Creator Rewards từ TikTok Studio. Thử Làm mới lại, hoặc bấm Mở Studio xem trang Monetization có số liệu không.';
 const EXPIRED = 'Hết phiên đăng nhập – bấm "Đăng nhập lại"';
 const BUSY_MSG = 'Tài khoản này đang mở Studio hoặc đang làm mới';
+/** Tài khoản đang tải ảnh bìa video bị loại (mỗi tài khoản một lượt) */
+const thumbsRunning = new Set<string>();
 
 /** Mã tài khoản: 12 ký tự hex (TiktokIdSchema). Chỉ là mã nội bộ, không cần ngẫu nhiên mật mã. */
 const newId = () => Array.from({ length: 12 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
@@ -154,6 +157,34 @@ export const useTiktok = create<TiktokStore>((set, get) => {
     if (!acc || (acc.avatarKey === key && acc.avatar)) return;
     const data = await downloadAvatar(url, storeIdOf(id), !!acc.proxyId);
     if (data) update((s) => ({ ...s, accounts: s.accounts.map((a) => (a.id === id ? { ...a, avatar: data, avatarKey: key } : a)) }));
+  };
+
+  /**
+   * Ảnh bìa video bị loại: tải lần lượt từng ảnh, nghỉ ngẫu nhiên giữa các ảnh (như trình duyệt tải dần), qua đúng
+   * proxy của tài khoản. Chỉ video chưa có ảnh → thường 0–2 ảnh mỗi lần làm mới.
+   */
+  const updateThumbs = async (id: string, punished: ParsedStudio['punished']) => {
+    if (thumbsRunning.has(id)) return;
+    const todo = thumbsToFetch(get().state?.data[id]?.disqualified ?? [], punished);
+    if (!todo.length) return;
+    thumbsRunning.add(id);
+    try {
+      for (const v of todo) {
+        await new Promise((r) => setTimeout(r, 400 + Math.random() * 1100));
+        const acc = account(id);
+        if (!acc) return;
+        const thumb = await downloadThumb(v.thumbUrl, storeIdOf(id), !!acc.proxyId);
+        if (!thumb) continue;
+        update((s) => {
+          const d = s.data[id];
+          if (!d) return s;
+          const disqualified = d.disqualified.map((x) => (x.id === v.id ? { ...x, thumb } : x));
+          return { ...s, data: { ...s.data, [id]: { ...d, disqualified } } };
+        });
+      }
+    } finally {
+      thumbsRunning.delete(id);
+    }
   };
 
   /** Avatar đã lưu không phải của kênh này (bản cũ lấy nhầm ảnh trên trang) → xoá, hiện chữ cái đầu */
@@ -412,6 +443,7 @@ export const useTiktok = create<TiktokStore>((set, get) => {
         const avatarUrl = pickAvatar(known, r.avatarUrls);
         if (avatarUrl) updateAvatar(id, avatarUrl);
         else if (r.parsed.avatarUri) clearWrongAvatar(id, r.parsed.avatarUri);
+        updateThumbs(id, r.parsed.punished);
       } else if (r.kind === 'expired') {
         setStatus(id, 'expired', EXPIRED);
       } else {

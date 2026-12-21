@@ -1,4 +1,4 @@
-import { MAX_THUMBS_PER_REFRESH, MAX_VIDEO_THUMBS_PER_REFRESH, thumbFileOf, thumbsToFetch, videoThumbsToFetch } from './thumbs';
+import { MAX_THUMBS_PER_REFRESH, MAX_VIDEO_THUMBS_PER_REFRESH, runPool, thumbFileOf, thumbsToFetch, videoThumbsToFetch } from './thumbs';
 
 const CDN = 'https://p16-common-sign.tiktokcdn-eu.com/tos-no1a-p-0037-no/abc~tplv-tiktokx-origin.image?x-signature=x';
 const stored = (id: string, thumb?: string) => ({ id, title: id, disqualifiedAt: 0, ...(thumb ? { thumb } : {}) });
@@ -58,5 +58,42 @@ describe('videoThumbsToFetch', () => {
     const todo = videoThumbsToFetch(ids.map((id) => sv(id, 0)), ids.map((id) => pv(id, 0, CDN)), '2026-12');
     expect(todo).toHaveLength(MAX_VIDEO_THUMBS_PER_REFRESH);
     expect(videoThumbsToFetch([sv('1', 0)], undefined, '2026-12')).toEqual([]);
+  });
+});
+
+describe('runPool', () => {
+  it('chạy hết mọi việc, không quá `limit` việc cùng lúc', async () => {
+    let running = 0;
+    let peak = 0;
+    const done: number[] = [];
+    await runPool(Array.from({ length: 10 }, (_, i) => i), 4, async (i) => {
+      running++;
+      peak = Math.max(peak, running);
+      await new Promise((r) => setTimeout(r, 5));
+      running--;
+      done.push(i);
+    });
+    expect(done.sort((a, b) => a - b)).toEqual([0, 1, 2, 3, 4, 5, 6, 7, 8, 9]);
+    expect(peak).toBe(4);
+  });
+
+  it('một việc lỗi không làm dừng các việc khác; stop() → không bắt đầu thêm', async () => {
+    const done: number[] = [];
+    await runPool([1, 2, 3], 1, async (i) => {
+      if (i === 1) throw new Error('lỗi');
+      done.push(i);
+    });
+    expect(done).toEqual([2, 3]);
+    const started: number[] = [];
+    await runPool(
+      [1, 2, 3, 4],
+      1,
+      async (i) => {
+        started.push(i);
+      },
+      undefined,
+      () => started.length >= 2,
+    );
+    expect(started).toEqual([1, 2]);
   });
 });

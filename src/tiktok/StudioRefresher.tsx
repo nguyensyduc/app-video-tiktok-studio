@@ -3,12 +3,21 @@ import { StyleSheet, View } from 'react-native';
 import WebView, { type WebViewMessageEvent, type WebViewNavigation } from 'react-native-webview';
 import type { WebViewErrorEvent } from 'react-native-webview/lib/WebViewTypes';
 import { parseStudioResponses, type CapturedResponse, type ParsedStudio } from '../core';
-import { REFETCH_ALL, type RefetchPlan } from './refetch';
+import { refetchAll, type RefetchPlan } from './refetch';
 import { DESKTOP_MODE, DESKTOP_UA, MONETIZATION, captureScript, isLoginUrl, newBridgeEvent, watchScript } from './scripts';
 
 /** timeline: mốc thời gian từng bước, vd. "trang 0.4s · doanh thu 3.1s · …" – để biết đang chậm ở đâu */
 export type RefreshResult =
-  | { kind: 'ok'; parsed: ParsedStudio; responses: number; avatarUrls: string[]; ms: number; timeline: string }
+  | {
+      kind: 'ok';
+      parsed: ParsedStudio;
+      responses: number;
+      avatarUrls: string[];
+      /** Danh sách video đã đọc tới mốc postsSince của refetch (hoặc hết video) */
+      postsDone: boolean;
+      ms: number;
+      timeline: string;
+    }
   | { kind: 'expired'; ms: number }
   | { kind: 'error'; message: string; ms: number; timeline: string };
 
@@ -26,27 +35,6 @@ const pathEnds = (url: string, suffix: string) => {
   }
 };
 
-/**
- * TẠM (bản dev): in TÊN các trường của danh sách video (không in giá trị) để xác nhận trường tim / bình luận /
- * RPM / khiếu nại cho parsers.ts. Xoá khi đã xác nhận.
- */
-let perPostLogged = false;
-function logPerPostFields(url: string, body: unknown) {
-  if (perPostLogged || !pathEnds(url, '/m10n_center/reward_analytics_per_post')) return;
-  const list = (body as { video_analytics_video_list?: unknown } | null)?.video_analytics_video_list;
-  const first = Array.isArray(list) ? (list[0] as Record<string, unknown> | undefined) : undefined;
-  if (!first) return;
-  perPostLogged = true;
-  const shape = (o: unknown, depth = 0): unknown =>
-    Array.isArray(o)
-      ? [shape(o[0], depth + 1)]
-      : o && typeof o === 'object' && depth < 3
-        ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, shape(v, depth + 1)]))
-        : typeof o;
-  const query = (url.split('?')[1] ?? '').split('&').map((p) => p.split('=')[0]);
-  console.log('[tiktok] per_post query:', query.join(','), '\nper_post fields:', JSON.stringify(shape(first), null, 1));
-}
-
 const ok = (r: CapturedResponse, suffix: string) =>
   pathEnds(r.url, suffix) && (r.body as { status_code?: unknown } | null)?.status_code === 0;
 
@@ -57,17 +45,18 @@ const ok = (r: CapturedResponse, suffix: string) =>
  */
 export function StudioRefresher({
   dataStoreId,
-  refetch = REFETCH_ALL,
+  refetch: refetchProp,
   onDone,
   onStep,
 }: {
   /** UUID kho dữ liệu WebView của tài khoản (native.ts storeIdOf) */
   dataStoreId: string;
-  /** Có gọi lại API thông tin kênh / trạng thái chương trình lần này không (refetch.ts) */
+  /** Có gọi lại API thông tin kênh / trạng thái chương trình lần này không, đọc video lùi tới đâu (refetch.ts) */
   refetch?: RefetchPlan;
   onDone: (r: RefreshResult) => void;
   onStep?: (s: string) => void;
 }) {
+  const refetch = useRef(refetchProp ?? refetchAll()).current;
   const web = useRef<React.ElementRef<typeof WebView>>(null);
   /** Tên sự kiện của kênh nhắn tin (world riêng) – ngẫu nhiên cho mỗi lần làm mới */
   const ev = useRef(newBridgeEvent()).current;
@@ -78,6 +67,7 @@ export function StudioRefresher({
   const finished = useRef(false);
   const captured = useRef(false);
   const avatarUrls = useRef<string[]>([]);
+  const postsDone = useRef(false);
   const timers = useRef<ReturnType<typeof setTimeout>[]>([]);
   const marks = useRef<[string, number][]>([]);
 
@@ -116,7 +106,7 @@ export function StudioRefresher({
       else if (!refetch.programs && path.endsWith('/m10n_center/all_programs')) continue;
       else latest.set(path, u);
     }
-    web.current?.injectJavaScript(captureScript(ev, [...latest.values()], insightUrl));
+    web.current?.injectJavaScript(captureScript(ev, [...latest.values()], insightUrl, refetch.postsSince));
     // Phòng khi script lỗi và không gửi 'enrich' về (tối đa 9 trang video lần lượt, mỗi trang ~1–2s)
     later(() => complete(), CAPTURE_TIMEOUT_MS);
   };
@@ -133,6 +123,7 @@ export function StudioRefresher({
       parsed: parseStudioResponses(responses.current),
       responses: responses.current.length,
       avatarUrls: avatarUrls.current,
+      postsDone: postsDone.current,
       ms: ms(),
       timeline: timeline(),
     });
@@ -160,7 +151,7 @@ export function StudioRefresher({
   }, []);
 
   const onMessage = (e: WebViewMessageEvent) => {
-    let msg: { type?: string; url?: string; body?: unknown; result?: { avatar?: unknown; avatars?: unknown } };
+    let msg: { type?: string; url?: string; body?: unknown; result?: { avatar?: unknown; avatars?: unknown; postsDone?: unknown } };
     try {
       msg = JSON.parse(e.nativeEvent.data);
     } catch {
@@ -174,10 +165,10 @@ export function StudioRefresher({
       maybeCapture();
     } else if (msg.type === 'resp' && typeof msg.url === 'string') {
       responses.current.push({ url: msg.url, body: msg.body });
-      if (__DEV__) logPerPostFields(msg.url, msg.body);
     } else if (msg.type === 'enrich') {
       mark('đọc xong');
       const res = msg.result;
+      postsDone.current = res?.postsDone === true;
       const many = res?.avatars;
       const list: unknown[] = Array.isArray(many) ? many : [res?.avatar];
       avatarUrls.current = list.filter((u): u is string => typeof u === 'string' && u.startsWith('https://')).slice(0, 30);

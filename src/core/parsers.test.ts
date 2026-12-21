@@ -146,27 +146,11 @@ describe('parseStudioResponses', () => {
     ]);
   });
 
-  it('danh sách video: đọc tim / bình luận / RPM / khiếu nại nếu Studio có trả', () => {
-    const v = video('7714369265872145001', 'B', '2026-11-30', true);
+  it('danh sách video: đọc tim / bình luận (tên trường như response thật)', () => {
     const r = parseStudioResponses([
-      perPost(0, [
-        {
-          ...v,
-          like_count: '120',
-          comment_count: 7,
-          qualified_views: 80,
-          video_analytics_programs: [{ ...v.video_analytics_programs[0], rpm: usd(0, 450_000_000), appeal_status: 'pending', punish_reason: 'Nội dung không nguyên bản' }],
-        },
-      ]),
+      perPost(0, [{ ...video('7714369265872145001', 'B', '2026-11-30', true), likes: 120, comments: '7', shares: 3, saves: 1 }]),
     ]);
-    expect(r.videos?.[0]).toMatchObject({
-      likes: 120,
-      comments: 7,
-      qualifiedViews: 80,
-      rpm: 0.45,
-      status: 'appealing',
-      statusText: 'Nội dung không nguyên bản',
-    });
+    expect(r.videos?.[0]).toMatchObject({ likes: 120, comments: 7, status: 'disqualified' });
   });
 
   it('không có danh sách video → punished undefined (giữ dữ liệu cũ)', () => {

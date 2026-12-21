@@ -15,7 +15,7 @@ import { avatarKeyOf, downloadAvatar, imageIdOf, pickAvatar } from './avatar';
 import { applyProxy, hasSession, multiAccountSupported, removeStore, setProxyPassword, storeIdOf } from './native';
 import { nativeConfigOf } from './proxy';
 import { planRefetch, type RefetchPlan } from './refetch';
-import { downloadThumb, downloadThumbFile, pruneThumbs, thumbFileOf, thumbsToFetch, videoThumbsToFetch } from './thumbs';
+import { downloadThumb, downloadThumbFile, pruneThumbs, runPool, THUMB_PARALLEL, thumbFileOf, thumbsToFetch, videoThumbsToFetch } from './thumbs';
 import type { RefreshResult } from './StudioRefresher';
 
 /**
@@ -192,8 +192,9 @@ export const useTiktok = create<TiktokStore>((set, get) => {
   };
 
   /**
-   * Ảnh bìa cho danh sách video theo tháng: như updateThumbs (lần lượt, nghỉ ngẫu nhiên, qua đúng proxy của tài khoản),
-   * nhưng lưu thành file trong máy thay vì data URL trong state. Chỉ video chưa có ảnh, ưu tiên tháng đang xem.
+   * Ảnh bìa cho danh sách video theo tháng: tải THUMB_PARALLEL ảnh cùng lúc như trình duyệt (mỗi ảnh lệch nhau
+   * 100–400 ms), qua đúng proxy của tài khoản, lưu thành file trong máy thay vì data URL trong state. Chỉ video chưa
+   * có ảnh, ưu tiên tháng đang xem. Tài khoản bị xoá giữa chừng → dừng.
    */
   const updateVideoThumbs = async (id: string, videos: ParsedStudio['videos']) => {
     if (videoThumbsRunning.has(id)) return;
@@ -201,23 +202,31 @@ export const useTiktok = create<TiktokStore>((set, get) => {
     if (!todo.length) return;
     videoThumbsRunning.add(id);
     try {
-      for (const v of todo) {
-        await new Promise((r) => setTimeout(r, 400 + Math.random() * 1100));
-        const acc = account(id);
-        if (!acc) return;
-        const file = await downloadThumbFile(v.thumbUrl, storeIdOf(id), !!acc.proxyId, thumbFileOf(id, v.id));
-        if (!file) continue;
-        update((s) => {
-          const d = s.data[id];
-          if (!d) return s;
-          const list = d.videos.map((x) => (x.id === v.id ? { ...x, thumbFile: file } : x));
-          return { ...s, data: { ...s.data, [id]: { ...d, videos: list } } };
-        });
-      }
+      await runPool(
+        todo,
+        THUMB_PARALLEL,
+        async (v) => {
+          const acc = account(id);
+          if (!acc) return;
+          const file = await downloadThumbFile(v.thumbUrl, storeIdOf(id), !!acc.proxyId, thumbFileOf(id, v.id));
+          if (!file) return;
+          update((s) => {
+            const d = s.data[id];
+            if (!d) return s;
+            const list = d.videos.map((x) => (x.id === v.id ? { ...x, thumbFile: file } : x));
+            return { ...s, data: { ...s.data, [id]: { ...d, videos: list } } };
+          });
+        },
+        () => 100 + Math.random() * 300,
+        () => !account(id),
+      );
     } finally {
       videoThumbsRunning.delete(id);
     }
   };
+
+  const markPostsFull = (id: string) =>
+    update((s) => (s.data[id] ? { ...s, data: { ...s.data, [id]: { ...s.data[id], postsFullAt: Date.now() } } } : s));
 
   /** Xoá file ảnh bìa của video đã ra khỏi danh sách đã lưu (quá KEEP_VIDEO_DAYS) */
   const pruneVideoThumbs = (id: string) => {
@@ -481,6 +490,7 @@ export const useTiktok = create<TiktokStore>((set, get) => {
 
     async finishRefresh(id, r) {
       if (!get().active.includes(id)) return;
+      const plan = get().refetch[id];
       set((s) => {
         const refetch = { ...s.refetch };
         delete refetch[id];
@@ -489,6 +499,8 @@ export const useTiktok = create<TiktokStore>((set, get) => {
       if (r.kind === 'ok') {
         const knownKey = account(id)?.avatarKey;
         apply(id, r.parsed);
+        // Đã đọc đủ tới đầu tháng trước → các lần làm mới trong 1 ngày tới chỉ đọc tháng này (refetch.ts)
+        if (plan?.postsFull && r.postsDone) markPostsFull(id);
         // Lần này không đọc API user (refetch.ts) → nhận diện avatar của kênh bằng mã ảnh đã lưu, không lấy bừa
         // ảnh đầu tiên trên trang (có thể là avatar người khác)
         const known = r.parsed.avatarUri || r.parsed.avatarUrl || !knownKey ? r.parsed : { avatarUri: knownKey };

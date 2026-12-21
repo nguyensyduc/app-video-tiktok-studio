@@ -72,7 +72,8 @@ export const THUMB_FILE_RE = /^[a-f0-9]{12}\/\d{1,25}\.jpg$/;
 
 /**
  * Một video trong Creator Rewards (danh sách video của Studio – reward_analytics_per_post). Số liệu là TỔNG từ lúc
- * đăng tới lần làm mới gần nhất, không phải riêng trong một tháng. Trường không có: Studio không trả.
+ * đăng tới lần làm mới gần nhất, không phải riêng trong một tháng. Studio web không trả view đủ điều kiện / RPM của
+ * từng video – RPM do app tự tính (videoRpm).
  */
 export const VideoStatSchema = z.object({
   id: z.string().regex(/^\d{1,25}$/),
@@ -81,14 +82,10 @@ export const VideoStatSchema = z.object({
   views: z.number().min(0).optional(),
   likes: z.number().min(0).optional(),
   comments: z.number().min(0).optional(),
-  qualifiedViews: z.number().min(0).optional(),
   /** Thu nhập ước tính của video */
   rewards: z.number().optional(),
-  /** RPM do Studio trả. Không có → giao diện tự tính rewards ÷ view × 1000 (videoRpm) */
-  rpm: z.number().optional(),
-  status: z.enum(['eligible', 'disqualified', 'appealing', 'unknown']).default('unknown'),
-  /** Lý do / trạng thái dạng chữ nếu Studio có trả */
-  statusText: z.string().max(200).optional(),
+  /** Studio web chỉ cho biết video có bị loại khỏi Creator Rewards hay không (không có trạng thái khiếu nại) */
+  status: z.enum(['eligible', 'disqualified', 'unknown']).default('unknown'),
   /** Ảnh bìa đã tải qua proxy của tài khoản, lưu thành file trong máy (THUMB_FILE_RE) */
   thumbFile: z.string().regex(THUMB_FILE_RE).optional(),
   /** Lần làm mới gần nhất đọc được video này */
@@ -123,6 +120,8 @@ export const ChannelDataSchema = z.object({
   views: z.array(DailyViewsSchema).default([]),
   /** Lần đầu đọc được danh sách video (để biết video bị loại nào là "mới phát hiện") */
   postsScannedAt: z.number().optional(),
+  /** Lần gần nhất đọc danh sách video lùi tới hết tháng trước (refetch.ts: các lần sau chỉ đọc tháng này khi còn mới) */
+  postsFullAt: z.number().optional(),
   program: ProgramStatusSchema.optional(),
   disqualified: z.array(DisqualifiedVideoSchema).default([]),
   /** Mọi video Creator Rewards đã đọc được (mới nhất trước), để xem theo tháng đăng */

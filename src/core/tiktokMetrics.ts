@@ -152,6 +152,7 @@ export function mergeParsed(prev: ChannelData | undefined, parsed: ParsedStudio,
     daily,
     views,
     postsScannedAt: prev?.postsScannedAt ?? (scanned ? now : undefined),
+    postsFullAt: prev?.postsFullAt,
     program: parsed.program ? { ...parsed.program, checkedAt: now } : prev?.program,
     disqualified,
     videos,
@@ -163,14 +164,12 @@ export const videosOfMonth = (data: ChannelData | undefined, month: string): Vid
   (data?.videos ?? []).filter((v) => monthKey(v.publishedAt) === month).sort((a, b) => b.publishedAt - a.publishedAt);
 
 /**
- * RPM của video: số Studio trả nếu có, không thì tự tính = thu nhập ÷ view × 1000 (ưu tiên view đủ điều kiện).
- * estimated: true khi là số tự tính.
+ * RPM của video do app tự tính = thu nhập ÷ lượt xem × 1000. Studio web không có view đủ điều kiện của từng video
+ * nên số này tính trên TỔNG lượt xem → thấp hơn RPM trong app TikTok. null: thiếu thu nhập hoặc chưa có view.
  */
-export function videoRpm(v: VideoStat): { value: number; estimated: boolean } | null {
-  if (v.rpm != null) return { value: v.rpm, estimated: false };
-  const views = v.qualifiedViews || v.views;
-  if (v.rewards == null || !views) return null;
-  return { value: round((v.rewards / views) * 1000), estimated: true };
+export function videoRpm(v: VideoStat): number | null {
+  if (v.rewards == null || !v.views) return null;
+  return round((v.rewards / v.views) * 1000);
 }
 
 /** 'YYYY-MM-DD' ± n ngày */

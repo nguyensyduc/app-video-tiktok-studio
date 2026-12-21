@@ -48,6 +48,33 @@ export const MAX_VIDEO_THUMBS_PER_REFRESH = 30;
 
 type ParsedVideo = NonNullable<ParsedStudio['videos']>[number];
 
+/** Số ảnh bìa tải cùng lúc – như trình duyệt tải ảnh trong trang (thường 4–6 kết nối mỗi máy chủ) */
+export const THUMB_PARALLEL = 4;
+
+/**
+ * Chạy `worker` cho từng phần tử, tối đa `limit` việc cùng lúc. Mỗi việc chờ `delay()` ms trước khi bắt đầu (lệch
+ * nhau ngẫu nhiên như trình duyệt). `stop()` true → không bắt đầu thêm việc mới.
+ */
+export async function runPool<T>(
+  items: T[],
+  limit: number,
+  worker: (item: T) => Promise<void>,
+  delay: () => number = () => 0,
+  stop: () => boolean = () => false,
+) {
+  let next = 0;
+  const lane = async () => {
+    while (next < items.length && !stop()) {
+      const item = items[next++];
+      const ms = delay();
+      if (ms > 0) await new Promise((r) => setTimeout(r, ms));
+      if (stop()) return;
+      await worker(item).catch(() => {});
+    }
+  };
+  await Promise.all(Array.from({ length: Math.min(limit, items.length) }, lane));
+}
+
 /** Tên file ảnh bìa của video: "<mã tài khoản>/<mã video>.jpg" */
 export const thumbFileOf = (accountId: string, videoId: string) => `${accountId}/${videoId}.jpg`;
 

@@ -199,6 +199,11 @@ describe('danh sách video theo tháng', () => {
     expect(r.videos[1]).toMatchObject({ views: 5, updatedAt: now - DAY });
   });
 
+  it('giữ mốc postsFullAt qua các lần gộp', () => {
+    const r = mergeParsed({ ...empty, postsFullAt: now - DAY }, { daily: [], videos: [pv('1', now - DAY)] }, now);
+    expect(r.postsFullAt).toBe(now - DAY);
+  });
+
   it('bỏ video đăng quá 400 ngày', () => {
     const r = mergeParsed(undefined, { daily: [], videos: [pv('1', now - 401 * DAY), pv('2', now - 399 * DAY)] }, now);
     expect(r.videos.map((v) => v.id)).toEqual(['2']);
@@ -223,11 +228,9 @@ describe('danh sách video theo tháng', () => {
     expect(videosOfMonth(undefined, '2026-12')).toEqual([]);
   });
 
-  it('RPM: số của Studio, không có thì tự tính theo view đủ điều kiện / lượt xem', () => {
+  it('RPM tự tính = thu nhập ÷ lượt xem × 1000; thiếu thu nhập hoặc chưa có view → null', () => {
     const base = { ...pv('1', now), updatedAt: now };
-    expect(videoRpm({ ...base, rpm: 0.4, rewards: 9, views: 1 })).toEqual({ value: 0.4, estimated: false });
-    expect(videoRpm({ ...base, rewards: 2, views: 4000 })).toEqual({ value: 0.5, estimated: true });
-    expect(videoRpm({ ...base, rewards: 2, views: 4000, qualifiedViews: 1000 })).toEqual({ value: 2, estimated: true });
+    expect(videoRpm({ ...base, rewards: 2, views: 4000 })).toBe(0.5);
     expect(videoRpm({ ...base, views: 4000 })).toBeNull();
     expect(videoRpm({ ...base, rewards: 2, views: 0 })).toBeNull();
   });

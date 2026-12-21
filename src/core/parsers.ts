@@ -7,10 +7,11 @@ import type { DailyEarning, DailyViews, ParsedStudio } from './tiktok';
  *      m10n_program_user_income[] → chương trình Creator Rewards (m10n_program 9):
  *      daily_estimated_income[] = { time (giây, 0h UTC), money: { units, nanos, currency } } – 120 ngày
  *  - /tiktok/v1/creator/m10n_center/reward_analytics_per_post (phân trang, 10 video/trang, mới nhất trước)
- *      video_analytics_video_list[] = { video_id_str, video_name, publish_date_unix_time, views,
- *        video_thumbnail (link ảnh bìa đã ký), est_rewards: { units, nanos },
- *        video_analytics_programs: [{ m10n_program, is_punished }] }
- *      (tim / bình luận / RPM / trạng thái khiếu nại: chưa xác nhận tên trường – xem firstNum)
+ *      video_analytics_video_list[] = { video_id_str, video_name, publish_date_unix_time, views, likes, comments,
+ *        shares, saves, video_duration, video_thumbnail (link ảnh bìa đã ký), est_rewards: { units, nanos },
+ *        video_analytics_programs: [{ m10n_program, program_name, is_punished }] }
+ *      Số của từng video là tổng tích luỹ (bộ lọc video_analytics_display_time_range của trang chỉ áp cho biểu đồ).
+ *      KHÔNG có view đủ điều kiện, RPM hay trạng thái khiếu nại (đã kiểm tra response thật 21/12/2026).
  *  - /aweme/v2/data/insight/?type_requests=[{"insigh_type":"vv_history","days":N,"end_days":E}]
  *      vv_history[] = { status, value } – N ngày, phần tử cuối là ngày (hôm nay − E); status ≠ 0: chưa có số
  *  - /tiktokstudio/api/web/user → userBaseInfo.UserProfile.UserBase.{ UniqId, NickName }
@@ -86,41 +87,6 @@ function parseRewardAnalytics(body: Obj, out: ParsedStudio) {
   }
 }
 
-/**
- * Số đầu tiên đọc được trong các trường `keys` của video hoặc của mục Creator Rewards trong video.
- * Chưa có response thật nào xác nhận tên trường tim / bình luận / RPM / view đủ điều kiện → thử các tên hay gặp
- * của API TikTok; không có trường nào thì undefined (giao diện hiện "—").
- */
-const firstNum = (objs: Obj[], keys: string[], isMoney = false) => {
-  for (const o of objs) {
-    for (const k of keys) {
-      const n = isMoney ? money(o[k]) : num(o[k]);
-      if (n != null && n >= 0) return n;
-    }
-  }
-  return undefined;
-};
-const LIKES = ['likes', 'like_count', 'like_cnt', 'digg_count', 'diggs'];
-const COMMENTS = ['comments', 'comment_count', 'comment_cnt'];
-const QUALIFIED = ['qualified_views', 'qualified_view', 'qualified_vv', 'qualified_play_count'];
-const RPM = ['rpm', 'est_rpm', 'video_rpm', 'qualified_rpm'];
-const REWARDS = ['est_rewards', 'estimated_rewards', 'est_reward'];
-const APPEALING = /^(pending|in_?review|reviewing|processing|submitted|appealing)$/i;
-
-/** Đang khiếu nại: chỉ khi có trường rõ nghĩa (cờ is_appealing hoặc appeal_status dạng chữ "đang xét") */
-const isAppealing = (objs: Obj[]) =>
-  objs.some((o) => o.is_appealing === true || o.in_appeal === true || (typeof o.appeal_status === 'string' && APPEALING.test(o.appeal_status)));
-
-const statusTextOf = (objs: Obj[]) => {
-  for (const o of objs) {
-    for (const k of ['punish_reason', 'punishment_reason', 'ineligible_reason']) {
-      const v = o[k];
-      if (typeof v === 'string' && v.trim()) return v.trim().slice(0, 200);
-    }
-  }
-  return undefined;
-};
-
 function parsePerPost(body: Obj, out: ParsedStudio, seen: Set<string>) {
   out.punished ??= [];
   out.eligibleIds ??= [];
@@ -150,22 +116,13 @@ function parsePerPost(body: Obj, out: ParsedStudio, seen: Set<string>) {
       out.eligibleIds.push(id);
     }
     if (publishedSec == null) continue;
-    const both = [program, v];
-    const fields = {
-      views: firstNum([v], ['views', 'view_count', 'play_count']),
-      likes: firstNum([v], LIKES),
-      comments: firstNum([v], COMMENTS),
-      qualifiedViews: firstNum(both, QUALIFIED),
-      rewards: firstNum(both, REWARDS, true),
-      rpm: firstNum(both, RPM, true),
-      statusText: statusTextOf(both),
-      thumbUrl,
-    };
+    const rewards = money(v.est_rewards);
+    const fields = { views: num(v.views), likes: num(v.likes), comments: num(v.comments), rewards, thumbUrl };
     out.videos.push({
       id,
       title,
       publishedAt: publishedSec * 1000,
-      status: isAppealing(both) ? 'appealing' : punished ? 'disqualified' : 'eligible',
+      status: punished ? 'disqualified' : 'eligible',
       ...(Object.fromEntries(Object.entries(fields).filter(([, x]) => x != null)) as Partial<typeof fields>),
     });
   }

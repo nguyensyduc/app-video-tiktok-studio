@@ -13,7 +13,6 @@ export const PAGE_SIZE = 10;
 const STATUS: Record<VideoStat['status'], { text: string; tone: Tone }> = {
   eligible: { text: 'Đủ điều kiện', tone: 'ok' },
   disqualified: { text: 'Bị loại', tone: 'err' },
-  appealing: { text: 'Đang khiếu nại', tone: 'warn' },
   unknown: { text: 'Chưa rõ', tone: '' },
 };
 
@@ -74,7 +73,8 @@ export function VideoList({
         <>
           <Text style={[ui.hint, s.note]}>
             Lượt xem, thu nhập và RPM là tổng từ lúc đăng tới lần làm mới gần nhất ({ago(updated)}), không phải riêng trong
-            tháng – nên tổng ở đây khác doanh thu tháng.
+            tháng – nên tổng ở đây khác doanh thu tháng. RPM = thu nhập ÷ lượt xem × 1000 (TikTok Studio web không có view
+            đủ điều kiện của từng video nên thấp hơn RPM trong app TikTok).
           </Text>
           {videos.slice(0, shown).map((v, i) => (
             <VideoRow key={v.id} v={v} currency={cur} first={i === 0} />
@@ -108,19 +108,11 @@ function VideoRow({ v, currency, first }: { v: VideoStat; currency: string; firs
           <Stat icon={<HeartIcon />} value={v.likes} label="Lượt tim" />
           <Stat icon={<CommentIcon />} value={v.comments} label="Bình luận" />
         </View>
-        <View style={s.statusRow}>
-          <Pill text={st.text} tone={st.tone} small />
-          {!!v.statusText && (
-            <Text style={[ui.sub, s.flex]} numberOfLines={2}>
-              {v.statusText}
-            </Text>
-          )}
-        </View>
+        <Pill text={st.text} tone={st.tone} small />
         <View style={s.moneyRow}>
           <Text style={s.money}>{money(v.rewards, currency)}</Text>
           <Text style={ui.muted}>
-            RPM {rpm ? money(rpm.value, currency, 4) : '—'}
-            {rpm?.estimated ? ' *' : ''}
+            RPM {rpm != null ? money(rpm, currency, 4) : '—'}
           </Text>
         </View>
       </View>
@@ -155,8 +147,6 @@ const s = StyleSheet.create({
   bubble: { width: 28, height: 28, borderRadius: 14, backgroundColor: C.bg4, alignItems: 'center', justifyContent: 'center' },
   statText: { color: C.text2, fontSize: 13, fontWeight: '500', fontVariant: ['tabular-nums'] },
   statNone: { color: C.text3 },
-  statusRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
-  flex: { flex: 1 },
   moneyRow: { flexDirection: 'row', alignItems: 'baseline', justifyContent: 'space-between', gap: 8 },
   money: { color: C.text, fontSize: 14, fontWeight: '700', fontVariant: ['tabular-nums'] },
 });

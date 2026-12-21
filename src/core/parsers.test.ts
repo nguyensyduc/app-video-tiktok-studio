@@ -1,5 +1,4 @@
-
-import { money, parseStudioResponses, utcDateKey } from './parsers';
+import { money, parseStudioResponses, parseVideoRewards, utcDateKey } from './parsers';
 
 /**
  * Fixture theo ĐÚNG cấu trúc các API của TikTok Studio web (ghi lại 07/12/2026), số liệu và tiêu đề là giả.
@@ -227,5 +226,49 @@ describe('parseStudioResponses', () => {
       },
     ]);
     expect(r).toMatchObject({ username: 'kenh_a', nickname: 'Kênh A' });
+  });
+});
+
+describe('parseVideoRewards (insight video_rewards_data)', () => {
+  /** Cấu trúc response thật của trang phân tích video (21/12/2026), các trường null khác bỏ bớt */
+  const entry = (sec: number, amount: number, status = 0) => ({
+    name: String(sec),
+    status,
+    value: { amount, currency_code: 'USD', currency_symbol: '$', status },
+  });
+  const body = (rewards: unknown, status_code = 0) => ({
+    status_code,
+    status_msg: '',
+    vv_history: null,
+    video_vv_history_7d: null,
+    video_rewards_data: rewards,
+  });
+  const D0 = 1795478400; // 2026-11-24 0h UTC
+
+  it('7 ngày đầu theo ngày UTC, cũ → mới, kèm tổng', () => {
+    const list = [0, 0.05, 0, 0, 0, 0, 0].map((a, i) => entry(D0 + i * 86400, a));
+    const r = parseVideoRewards(
+      body({ interval: 2, status: 0, list: list.reverse(), total: { amount: 0.05, currency_code: 'USD', status: 0 } }),
+    );
+    expect(r?.total).toBe(0.05);
+    expect(r?.days).toHaveLength(7);
+    expect(r?.days[0]).toEqual({ date: '2026-11-24', amount: 0 });
+    expect(r?.days[1]).toEqual({ date: '2026-11-25', amount: 0.05 });
+    expect(r?.days[6].date).toBe('2026-11-30');
+  });
+
+  it('ngày TikTok chưa có số → amount null', () => {
+    const r = parseVideoRewards(body({ status: 0, list: [entry(D0, 0.1), entry(D0 + 86400, 0, 2)] }));
+    expect(r).toEqual({ days: [{ date: '2026-11-24', amount: 0.1 }, { date: '2026-11-25', amount: null }] });
+  });
+
+  it('status ≠ 0 (không có số cho video) → days rỗng', () => {
+    expect(parseVideoRewards(body({ status: 2, total: { status: 2 } }))).toEqual({ days: [] });
+  });
+
+  it('response lỗi / thiếu video_rewards_data → null (không lưu)', () => {
+    expect(parseVideoRewards(body({ status: 0, list: [] }, 8))).toBeNull();
+    expect(parseVideoRewards(body(null))).toBeNull();
+    expect(parseVideoRewards('x')).toBeNull();
   });
 });

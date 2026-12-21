@@ -3,6 +3,7 @@ import { ActivityIndicator, Alert, AppState, Pressable, RefreshControl, ScrollVi
 import { computeStats } from '../../core';
 import { compactNumber, money } from '../format';
 import { LoginModal } from '../LoginModal';
+import { VideoRewardsFetcher } from '../VideoRewardsFetcher';
 import { multiAccountSupported, storeIdOf } from '../native';
 import { useTiktok } from '../store';
 import { StudioRefresher } from '../StudioRefresher';
@@ -221,6 +222,7 @@ export function ChannelsScreen() {
         }}
       />
       <RefreshHost />
+      <VideoRewardsHost />
       <StudioHost />
     </>
   );
@@ -243,6 +245,20 @@ function RefreshHost() {
         />
       ))}
     </>
+  );
+}
+
+/** WebView ẩn đọc thu nhập theo ngày của video người dùng vừa bấm – chỉ mount sau khi đã gắn proxy (ready) */
+function VideoRewardsHost() {
+  const f = useTiktok((s) => s.videoFetch);
+  if (!f?.ready) return null;
+  return (
+    <VideoRewardsFetcher
+      key={`${f.id}:${f.video}`}
+      dataStoreId={storeIdOf(f.id)}
+      videoId={f.video}
+      onDone={(r) => useTiktok.getState().finishVideoRewards(r)}
+    />
   );
 }
 

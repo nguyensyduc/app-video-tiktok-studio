@@ -1,3 +1,4 @@
+import type { VideoRewardsDaily } from './parsers';
 import type { ChannelData, DailyEarning, DailyViews, DisqualifiedVideo, ParsedStudio, ProgramStatus, VideoStat } from './tiktok';
 
 const DAY = 86_400_000;
@@ -139,7 +140,13 @@ export function mergeParsed(prev: ChannelData | undefined, parsed: ParsedStudio,
   const videoById = new Map((prev?.videos ?? []).map((v) => [v.id, v]));
   for (const v of parsed.videos ?? []) {
     const old = videoById.get(v.id);
-    const next: VideoStat = { ...v, ...(old?.thumbFile ? { thumbFile: old.thumbFile } : {}), updatedAt: now };
+    // Ảnh bìa và thu nhập theo ngày (chỉ đọc khi bấm vào video) không có trong danh sách → giữ của lần trước
+    const next: VideoStat = { ...v, updatedAt: now };
+    if (old?.thumbFile) next.thumbFile = old.thumbFile;
+    if (old?.dailyRewards) {
+      next.dailyRewards = old.dailyRewards;
+      next.dailyRewardsAt = old.dailyRewardsAt;
+    }
     delete (next as { thumbUrl?: string }).thumbUrl; // link đã ký, hết hạn sau vài giờ
     videoById.set(v.id, next);
   }
@@ -170,6 +177,31 @@ export const videosOfMonth = (data: ChannelData | undefined, month: string): Vid
 export function videoRpm(v: VideoStat): number | null {
   if (v.rewards == null || !v.views) return null;
   return round((v.rewards / v.views) * 1000);
+}
+
+/** Đọc thu nhập theo ngày của video sau ngày đăng bấy nhiêu ngày thì coi như đã chốt (7 ngày đầu + TikTok trễ 1–2 ngày) */
+export const VIDEO_REWARDS_FINAL_DAYS = 10;
+/** Chưa chốt: bấm lại vào video sau bấy nhiêu lâu mới đọc lại */
+export const VIDEO_REWARDS_MAX_AGE_MS = 60 * 60_000;
+
+/** Số theo ngày đã lưu của video là số cuối cùng (không cần đọc lại nữa) */
+export const videoRewardsFinal = (v: VideoStat) =>
+  v.dailyRewards != null &&
+  v.dailyRewardsAt != null &&
+  v.dailyRewardsAt - v.publishedAt >= VIDEO_REWARDS_FINAL_DAYS * DAY &&
+  v.dailyRewards.every((d) => d.amount != null);
+
+/** Bấm vào video có cần đọc thu nhập theo ngày từ TikTok không (chưa có, hoặc chưa chốt và đã cũ) */
+export const needsVideoRewards = (v: VideoStat, now = Date.now()) =>
+  !v.dailyRewards || (!videoRewardsFinal(v) && now - (v.dailyRewardsAt ?? 0) >= VIDEO_REWARDS_MAX_AGE_MS);
+
+/** Lưu thu nhập theo ngày vừa đọc vào video `videoId` (không có video đó → giữ nguyên) */
+export function setVideoRewards(data: ChannelData, videoId: string, r: VideoRewardsDaily, now = Date.now()): ChannelData {
+  if (!data.videos.some((v) => v.id === videoId)) return data;
+  return {
+    ...data,
+    videos: data.videos.map((v) => (v.id === videoId ? { ...v, dailyRewards: r.days, dailyRewardsAt: now } : v)),
+  };
 }
 
 /** 'YYYY-MM-DD' ± n ngày */

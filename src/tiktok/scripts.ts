@@ -48,6 +48,44 @@ export const watchScript = (ev: string) => `(function () {
 })();
 true;`;
 
+/** Trang phân tích của một video trong TikTok Studio (videoId: chuỗi số, VideoStatSchema) */
+export const videoAnalyticsUrl = (videoId: string) => `https://www.tiktok.com/tiktokstudio/analytics/${videoId}`;
+
+/**
+ * Chèn vào trang phân tích video (VideoRewardsFetcher) khi trang tải xong. Như watchScript, chỉ QUAN SÁT: chờ trang tự
+ * gọi insight video_rewards_data của đúng video này, rồi gọi lại đúng URL đó MỘT lần bằng fetch của trang (cùng
+ * cookie, cùng tham số chung – tự dựng URL thiếu tz_offset / device_id… thì TikTok không trả số) và gửi body về app
+ * ('rewards'). Gọi lại vì app không bọc fetch của trang để đọc lén response.
+ */
+export const rewardsWatchScript = (ev: string, videoId: string) => `(function () {
+  ${POST(ev)}
+  var vid = ${JSON.stringify(videoId)};
+  var done = false;
+  var isRewards = function (name) {
+    try {
+      var u = new URL(name);
+      if (u.hostname.slice(-10) !== 'tiktok.com' || u.pathname.indexOf('/data/insight') < 0) return false;
+      var reqs = JSON.parse(u.searchParams.get('type_requests') || '[]');
+      return Array.isArray(reqs) && reqs.some(function (r) { return r && r.insigh_type === 'video_rewards_data' && String(r.aweme_id) === vid; });
+    } catch (e) { return false; }
+  };
+  var check = function (list) {
+    for (var i = 0; i < list.length && !done; i++) {
+      if (!isRewards(list[i].name)) continue;
+      done = true;
+      var url = list[i].name;
+      setTimeout(function () {
+        fetch(url, { credentials: 'include' }).then(function (r) { return r.text(); })
+          .then(function (t) { post(JSON.stringify({ type: 'rewards', body: t.slice(0, 200000) })); })
+          .catch(function (e) { post(JSON.stringify({ type: 'rewardsError', message: String(e).slice(0, 200) })); });
+      }, 300 + Math.random() * 600);
+    }
+  };
+  try { new PerformanceObserver(function (l) { check(l.getEntries()); }).observe({ type: 'resource', buffered: true }); }
+  catch (e) { check(performance.getEntriesByType('resource')); }
+})();
+true;`;
+
 /** 10 video/trang. Đủ cho tháng này + tháng trước với kênh đăng ~4 video/ngày. */
 const MAX_POST_PAGES = 15;
 const VIEW_DAYS = 31;

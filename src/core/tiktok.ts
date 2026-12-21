@@ -75,6 +75,13 @@ export const THUMB_FILE_RE = /^[a-f0-9]{12}\/\d{1,25}\.jpg$/;
  * đăng tới lần làm mới gần nhất, không phải riêng trong một tháng. Studio web không trả view đủ điều kiện / RPM của
  * từng video – RPM do app tự tính (videoRpm).
  */
+/**
+ * Thu nhập một ngày trong 7 ngày đầu sau khi đăng (insight video_rewards_data – parsers.ts parseVideoRewards).
+ * date: ngày UTC như doanh thu theo ngày của kênh; amount null: TikTok chưa có số ngày đó.
+ */
+export const VideoDayRewardSchema = z.object({ date: DateKeySchema, amount: z.number().nullable() });
+export type VideoDayReward = z.infer<typeof VideoDayRewardSchema>;
+
 export const VideoStatSchema = z.object({
   id: z.string().regex(/^\d{1,25}$/),
   title: z.string().max(500).default(''),
@@ -90,6 +97,10 @@ export const VideoStatSchema = z.object({
   thumbFile: z.string().regex(THUMB_FILE_RE).optional(),
   /** Lần làm mới gần nhất đọc được video này */
   updatedAt: z.number(),
+  /** Thu nhập theo ngày, 7 ngày đầu sau khi đăng – chỉ đọc khi người dùng bấm vào video. [] : TikTok không có số */
+  dailyRewards: z.array(VideoDayRewardSchema).max(31).optional(),
+  /** Lúc đọc dailyRewards */
+  dailyRewardsAt: z.number().optional(),
 });
 export type VideoStat = z.infer<typeof VideoStatSchema>;
 

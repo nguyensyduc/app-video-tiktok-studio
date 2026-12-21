@@ -5,6 +5,7 @@ import {
   ChannelDataSchema,
   mergeParsed,
   monthKey,
+  setVideoRewards,
   TiktokStateSchema,
   type ParsedStudio,
   type ProxyCheck,
@@ -17,6 +18,7 @@ import { nativeConfigOf } from './proxy';
 import { planRefetch, type RefetchPlan } from './refetch';
 import { downloadThumb, downloadThumbFile, pruneThumbs, runPool, THUMB_PARALLEL, thumbFileOf, thumbsToFetch, videoThumbsToFetch } from './thumbs';
 import type { RefreshResult } from './StudioRefresher';
+import type { VideoRewardsResult } from './VideoRewardsFetcher';
 
 /**
  * Bản mobile của renderer/store/tiktok.ts + main/tiktok/ipc.ts (desktop): danh sách tài khoản, số liệu,
@@ -55,6 +57,12 @@ interface TiktokStore {
   queue: string[];
   /** Tài khoản đang mở cửa sổ Studio (đăng nhập / xem trực tiếp) */
   studio: string | null;
+  /**
+   * Đang đọc thu nhập theo ngày của một video (mỗi lần một video). ready: đã gắn proxy → mount VideoRewardsFetcher.
+   */
+  videoFetch: { id: string; video: string; ready: boolean } | null;
+  /** videoId → lỗi lần đọc thu nhập theo ngày gần nhất (không lưu) */
+  videoRewardsError: Record<string, string>;
   load(): Promise<void>;
   /** Thêm tài khoản (dùng proxy proxyId, hoặc mạng trực tiếp) rồi mở cửa sổ đăng nhập */
   add(proxyId?: string): void;
@@ -77,6 +85,10 @@ interface TiktokStore {
   setStep(id: string, text: string): void;
   /** StudioRefresher xong (gọi đúng một lần cho mỗi lần làm mới) */
   finishRefresh(id: string, r: RefreshResult): Promise<void>;
+  /** Người dùng bấm vào video: đọc thu nhập 7 ngày đầu qua trang phân tích video (VideoRewardsFetcher) */
+  loadVideoRewards(id: string, videoId: string): void;
+  /** VideoRewardsFetcher xong (gọi đúng một lần) */
+  finishVideoRewards(r: VideoRewardsResult): void;
 }
 
 export { newId };
@@ -321,6 +333,8 @@ export const useTiktok = create<TiktokStore>((set, get) => {
     refetch: {},
     queue: [],
     studio: null,
+    videoFetch: null,
+    videoRewardsError: {},
 
     async load() {
       let state: TiktokState | null = null;
@@ -516,6 +530,54 @@ export const useTiktok = create<TiktokStore>((set, get) => {
         setStatus(id, 'error', r.message);
       }
       setBusy(id, null);
+      pump();
+    },
+
+    loadVideoRewards(id, videoId) {
+      const { busy, active, queue, studio, videoFetch } = get();
+      const acc = account(id);
+      if (!acc || videoFetch) return;
+      const fail = (message: string) => set((s) => ({ videoRewardsError: { ...s.videoRewardsError, [videoId]: message } }));
+      if (acc.status === 'new' || acc.status === 'expired') {
+        fail('Tài khoản chưa đăng nhập hoặc đã hết phiên – đăng nhập lại rồi bấm lại vào video.');
+        return;
+      }
+      // Không mở song song với làm mới / cửa sổ Studio của cùng tài khoản
+      if (busy[id] || active.includes(id) || queue.includes(id) || starting.has(id) || studio === id) {
+        fail('Tài khoản đang làm mới hoặc đang mở Studio – đợi xong rồi bấm lại vào video.');
+        return;
+      }
+      set((s) => {
+        const videoRewardsError = { ...s.videoRewardsError };
+        delete videoRewardsError[videoId];
+        return { videoRewardsError, videoFetch: { id, video: videoId, ready: false } };
+      });
+      setBusy(id, 'Đang gắn proxy…');
+      prepareNetwork(id).then((err) => {
+        if (get().videoFetch?.video !== videoId) return;
+        if (err) {
+          set({ videoFetch: null });
+          setBusy(id, null);
+          fail(err);
+          return;
+        }
+        setBusy(id, 'Đang đọc thu nhập theo ngày của video…');
+        set({ videoFetch: { id, video: videoId, ready: true } });
+      });
+    },
+
+    finishVideoRewards(r) {
+      const f = get().videoFetch;
+      if (!f) return;
+      set({ videoFetch: null });
+      setBusy(f.id, null);
+      if (r.kind === 'ok') {
+        update((s) => (s.data[f.id] ? { ...s, data: { ...s.data, [f.id]: setVideoRewards(s.data[f.id], f.video, r.data) } } : s));
+      } else {
+        if (r.kind === 'expired') setStatus(f.id, 'expired', EXPIRED);
+        const message = r.kind === 'expired' ? 'Hết phiên đăng nhập – bấm "Đăng nhập lại" rồi thử lại.' : r.message;
+        set((s) => ({ videoRewardsError: { ...s.videoRewardsError, [f.video]: message } }));
+      }
       pump();
     },
   };

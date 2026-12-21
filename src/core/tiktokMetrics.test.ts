@@ -1,5 +1,18 @@
 
-import { computeStats, mergeParsed, revenueWindow, shiftDate, videoRpm, videosOfMonth, windowTotal, type ChannelData, type VideoStat } from './index';
+import {
+  computeStats,
+  mergeParsed,
+  needsVideoRewards,
+  revenueWindow,
+  setVideoRewards,
+  shiftDate,
+  VIDEO_REWARDS_MAX_AGE_MS,
+  videoRpm,
+  videosOfMonth,
+  windowTotal,
+  type ChannelData,
+  type VideoStat,
+} from './index';
 
 const at = (s: string) => new Date(s).getTime();
 const DAY = 86_400_000;
@@ -233,5 +246,57 @@ describe('danh sách video theo tháng', () => {
     expect(videoRpm({ ...base, rewards: 2, views: 4000 })).toBe(0.5);
     expect(videoRpm({ ...base, views: 4000 })).toBeNull();
     expect(videoRpm({ ...base, rewards: 2, views: 0 })).toBeNull();
+  });
+});
+
+describe('thu nhập theo ngày của video', () => {
+  const now = at('2026-12-21T12:00');
+  const video = (publishedAt: number, extra: Partial<VideoStat> = {}): VideoStat => ({
+    id: '7711752435945016598',
+    title: 'v',
+    publishedAt,
+    status: 'eligible',
+    updatedAt: now,
+    ...extra,
+  });
+  const days = [
+    { date: '2026-11-24', amount: 0 },
+    { date: '2026-11-25', amount: 0.05 },
+  ];
+
+  it('chưa có số → cần đọc', () => {
+    expect(needsVideoRewards(video(at('2026-11-24T10:00')), now)).toBe(true);
+  });
+
+  it('đọc sau ngày đăng ≥ 10 ngày, đủ số → đã chốt, không đọc lại', () => {
+    const v = video(at('2026-11-24T10:00'), { dailyRewards: days, dailyRewardsAt: at('2026-12-10T10:00') });
+    expect(needsVideoRewards(v, now)).toBe(false);
+  });
+
+  it('video mới (chưa chốt): đọc lại khi số đã cũ hơn 1 giờ', () => {
+    const v = video(at('2026-12-18T10:00'), { dailyRewards: [{ date: '2026-12-18', amount: 0.01 }], dailyRewardsAt: now });
+    expect(needsVideoRewards(v, now + 60_000)).toBe(false);
+    expect(needsVideoRewards(v, now + VIDEO_REWARDS_MAX_AGE_MS)).toBe(true);
+  });
+
+  it('còn ngày chưa có số → chưa chốt dù video đã cũ', () => {
+    const v = video(at('2026-11-24T10:00'), {
+      dailyRewards: [{ date: '2026-11-24', amount: null }],
+      dailyRewardsAt: at('2026-12-10T10:00'),
+    });
+    expect(needsVideoRewards(v, now)).toBe(true);
+  });
+
+  it('setVideoRewards lưu vào đúng video; làm mới sau đó vẫn giữ', () => {
+    const data: ChannelData = { ...empty, videos: [video(at('2026-11-24T10:00'), { thumbFile: 'aaaaaaaaaaaa/7711752435945016598.jpg' })] };
+    const saved = setVideoRewards(data, '7711752435945016598', { days, total: 0.05 }, now);
+    expect(saved.videos[0]).toMatchObject({ dailyRewards: days, dailyRewardsAt: now });
+    expect(setVideoRewards(data, '1', { days }, now)).toBe(data);
+    const merged = mergeParsed(
+      saved,
+      { daily: [], videos: [{ id: '7711752435945016598', title: 'v', publishedAt: at('2026-11-24T10:00'), status: 'eligible', views: 9 }] },
+      now + DAY,
+    );
+    expect(merged.videos[0]).toMatchObject({ views: 9, dailyRewards: days, dailyRewardsAt: now, thumbFile: 'aaaaaaaaaaaa/7711752435945016598.jpg' });
   });
 });

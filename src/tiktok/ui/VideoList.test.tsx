@@ -4,6 +4,17 @@ import { TiktokStateSchema } from '../../core';
 import { useTiktok } from '../store';
 import { PAGE_SIZE, VideoList } from './VideoList';
 
+
+/** Gỡ mọi cây đã render sau mỗi test – tránh cây cũ nhận cập nhật store của test sau (cảnh báo act) */
+const mounted: ReactTestRenderer.ReactTestRenderer[] = [];
+const track = (r: ReactTestRenderer.ReactTestRenderer) => {
+  mounted.push(r);
+  return r;
+};
+afterEach(async () => {
+  await ReactTestRenderer.act(async () => mounted.splice(0).forEach((r) => r.unmount()));
+});
+
 const ACC = 'aaaaaaaaaaaa';
 
 /** `n` video đăng trong tháng 12/2026 (giờ máy), mới nhất trước */
@@ -31,7 +42,7 @@ const render = async () => {
   let tick = 0;
   const el = () => <VideoList accountId={ACC} monthLabel="Tháng 12/2026" loadMoreTick={tick} />;
   await ReactTestRenderer.act(async () => {
-    root = ReactTestRenderer.create(el());
+    root = track(ReactTestRenderer.create(el()));
   });
   /** Số dòng video đang hiện (chỉ đếm Text gốc, không đếm component bọc) */
   const rows = () =>
@@ -81,5 +92,27 @@ describe('VideoList – cuộn tới cuối hiện thêm', () => {
     await ReactTestRenderer.act(async () => useTiktok.getState().setMonth('2026-11'));
     await ReactTestRenderer.act(async () => useTiktok.getState().setMonth('2026-12'));
     expect(f.rows()).toBe(PAGE_SIZE);
+  });
+});
+
+describe('VideoList – bấm vào video', () => {
+  it('gọi onOpen với mã video', async () => {
+    setup(3);
+    const onOpen = jest.fn();
+    let root!: ReactTestRenderer.ReactTestRenderer;
+    await ReactTestRenderer.act(async () => {
+      root = track(ReactTestRenderer.create(<VideoList accountId={ACC} monthLabel="Tháng 12/2026" onOpen={onOpen} />));
+    });
+    // Một dòng có thể khớp nhiều node (Pressable + node nó bọc) → mỗi onPress một lần
+    const presses = [
+      ...new Set(
+        root.root
+          .findAll((n) => typeof n.props.onPress === 'function' && /^Mở chi tiết video/.test(n.props.accessibilityHint ?? ''))
+          .map((n) => n.props.onPress as () => void),
+      ),
+    ];
+    expect(presses).toHaveLength(3);
+    await ReactTestRenderer.act(async () => presses[1]());
+    expect(onOpen).toHaveBeenCalledWith('1001');
   });
 });

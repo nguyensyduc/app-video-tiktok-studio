@@ -1,4 +1,4 @@
-import type { DailyEarning, DailyViews, ParsedStudio } from './tiktok';
+import type { DailyEarning, DailyViews, ParsedStudio, VideoDayReward } from './tiktok';
 
 /**
  * Đọc số liệu từ các API nội bộ mà trang TikTok Studio (bản web) gọi:
@@ -14,6 +14,11 @@ import type { DailyEarning, DailyViews, ParsedStudio } from './tiktok';
  *      KHÔNG có view đủ điều kiện, RPM hay trạng thái khiếu nại (đã kiểm tra response thật 21/12/2026).
  *  - /aweme/v2/data/insight/?type_requests=[{"insigh_type":"vv_history","days":N,"end_days":E}]
  *      vv_history[] = { status, value } – N ngày, phần tử cuối là ngày (hôm nay − E); status ≠ 0: chưa có số
+ *  - /aweme/v2/data/insight/?type_requests=[{"insigh_type":"video_rewards_data","aweme_id":ID}] – trang phân tích
+ *    video (/tiktokstudio/analytics/<ID>) tự gọi. Thiếu các tham số chung của trang (tz_offset, device_id…) thì
+ *    TikTok trả video_rewards_data.status = 2, không có số (đã thử 21/12/2026) → app gọi lại đúng URL của trang.
+ *      video_rewards_data = { status, interval, total: { amount, currency_code, status },
+ *        list: [{ name: "<giây, 0h UTC>", status, value: { amount, currency_code, status } }] } – 7 ngày đầu sau đăng
  *  - /tiktokstudio/api/web/user → userBaseInfo.UserProfile.UserBase.{ UniqId, NickName }
  *
  * TikTok có thể đổi các API này bất cứ lúc nào. Khi đó: bật "Ghi dữ liệu debug", xem file JSON trong
@@ -251,4 +256,30 @@ export function parseStudioResponses(responses: CapturedResponse[], now = Date.n
     else if (path.endsWith('/m10n_center/all_programs')) parseAllPrograms(body, out, now);
   }
   return out;
+}
+
+/** Thu nhập theo ngày của một video. days: [] khi TikTok trả lời được nhưng không có số cho video này. */
+export interface VideoRewardsDaily {
+  days: VideoDayReward[];
+  /** Tổng các ngày trong `days` theo TikTok */
+  total?: number;
+}
+
+/** Body của insight video_rewards_data → số theo ngày (cũ → mới). null: response hỏng / lỗi (không lưu). */
+export function parseVideoRewards(body: unknown): VideoRewardsDaily | null {
+  if (!isObj(body) || num(body.status_code) !== 0) return null;
+  const d = body.video_rewards_data;
+  if (!isObj(d)) return null;
+  if (d.status !== 0) return { days: [] };
+  const byDate = new Map<string, number | null>();
+  for (const x of arr(d.list)) {
+    const sec = num(x.name);
+    if (sec == null || sec <= 0) continue;
+    const v = x.value;
+    const amount = x.status === 0 && isObj(v) && (v.status == null || v.status === 0) ? num(v.amount) : undefined;
+    byDate.set(utcDateKey(sec * 1000), amount != null && amount >= 0 ? amount : null);
+  }
+  const days = [...byDate].sort(([a], [b]) => (a < b ? -1 : 1)).slice(-31).map(([date, amount]) => ({ date, amount }));
+  const total = isObj(d.total) && d.total.status === 0 ? num(d.total.amount) : undefined;
+  return total != null ? { days, total } : { days };
 }

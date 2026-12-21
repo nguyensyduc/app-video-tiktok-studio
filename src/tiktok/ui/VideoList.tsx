@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Image, StyleSheet, Text, View } from 'react-native';
+import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { videoRpm, videosOfMonth, type VideoStat } from '../../core';
 import { ago, compactNumber, dateTime, money } from '../format';
 import { useTiktok } from '../store';
@@ -10,7 +10,7 @@ import { C, Pill, RADIUS, ui, type Tone } from './theme';
 /** Mỗi lần hiện thêm bấy nhiêu video */
 export const PAGE_SIZE = 10;
 
-const STATUS: Record<VideoStat['status'], { text: string; tone: Tone }> = {
+export const VIDEO_STATUS: Record<VideoStat['status'], { text: string; tone: Tone }> = {
   eligible: { text: 'Đủ điều kiện', tone: 'ok' },
   disqualified: { text: 'Bị loại', tone: 'err' },
   unknown: { text: 'Chưa rõ', tone: '' },
@@ -21,16 +21,20 @@ const STATUS: Record<VideoStat['status'], { text: string; tone: Tone }> = {
  * đăng tới lần làm mới gần nhất. Không có nút mở video: Safari / app TikTok mở bằng IP thật, không qua proxy.
  * Hiện 10 video, cuộn tới cuối thì hiện thêm 10 (loadMoreTick – ChannelDetail + reachEnd.ts chống gọi dồn).
  * Video đã lưu sẵn trong máy: hiện thêm không gọi mạng.
+ * Bấm vào một video → onOpen (ChannelDetail mở màn VideoDetail: thu nhập 7 ngày đầu sau khi đăng).
  */
 export function VideoList({
   accountId,
   monthLabel,
   loadMoreTick = 0,
+  onOpen,
 }: {
   accountId: string;
   monthLabel: string;
   /** Tăng 1 mỗi lần màn chứa cuộn tới cuối */
   loadMoreTick?: number;
+  /** Bấm vào một video */
+  onOpen?: (videoId: string) => void;
 }) {
   const data = useTiktok((s) => s.state?.data[accountId]);
   const month = useTiktok((s) => s.month);
@@ -77,7 +81,7 @@ export function VideoList({
             đủ điều kiện của từng video nên thấp hơn RPM trong app TikTok).
           </Text>
           {videos.slice(0, shown).map((v, i) => (
-            <VideoRow key={v.id} v={v} currency={cur} first={i === 0} />
+            <VideoRow key={v.id} v={v} currency={cur} first={i === 0} onPress={onOpen && (() => onOpen(v.id))} />
           ))}
           {left > 0 ? (
             <Text style={[ui.hint, s.more]}>Kéo xuống để xem thêm · còn {left} video</Text>
@@ -90,32 +94,40 @@ export function VideoList({
   );
 }
 
-function VideoRow({ v, currency, first }: { v: VideoStat; currency: string; first: boolean }) {
+function VideoRow({ v, currency, first, onPress }: { v: VideoStat; currency: string; first: boolean; onPress?: () => void }) {
   const uri = thumbUri(v.thumbFile);
   const rpm = videoRpm(v);
-  const st = STATUS[v.status];
+  const st = VIDEO_STATUS[v.status];
   return (
-    <View style={[s.item, !first && s.sep]}>
-      {/* Ảnh bìa là file trong máy, đã tải qua proxy của tài khoản. Không cho <Image> tải link CDN (lộ IP thật). */}
-      {uri ? <Image source={{ uri }} style={s.thumb} accessibilityIgnoresInvertColors /> : <View style={s.thumb} />}
-      <View style={s.body}>
-        <Text style={[s.title, !v.title && s.dim]} numberOfLines={2}>
-          {v.title || v.id}
-        </Text>
-        <Text style={ui.sub}>{dateTime(v.publishedAt)}</Text>
-        <View style={s.statsRow}>
-          <Stat icon={<EyeIcon />} value={v.views} label="Lượt xem" />
-          <Stat icon={<HeartIcon />} value={v.likes} label="Lượt tim" />
-          <Stat icon={<CommentIcon />} value={v.comments} label="Bình luận" />
-        </View>
-        <Pill text={st.text} tone={st.tone} small />
-        <View style={s.moneyRow}>
-          <Text style={s.money}>{money(v.rewards, currency)}</Text>
-          <Text style={ui.muted}>
-            RPM {rpm != null ? money(rpm, currency, 4) : '—'}
+    <View style={!first && s.sep}>
+      <Pressable
+        style={({ pressed }) => [s.item, pressed && s.pressed]}
+        onPress={onPress}
+        disabled={!onPress}
+        accessibilityRole="button"
+        accessibilityHint="Mở chi tiết video: thu nhập theo ngày trong 7 ngày đầu sau khi đăng">
+        {/* Ảnh bìa là file trong máy, đã tải qua proxy của tài khoản. Không cho <Image> tải link CDN (lộ IP thật). */}
+        {uri ? <Image source={{ uri }} style={s.thumb} accessibilityIgnoresInvertColors /> : <View style={s.thumb} />}
+        <View style={s.body}>
+          <Text style={[s.title, !v.title && s.dim]} numberOfLines={2}>
+            {v.title || v.id}
           </Text>
+          <Text style={ui.sub}>{dateTime(v.publishedAt)}</Text>
+          <View style={s.statsRow}>
+            <Stat icon={<EyeIcon />} value={v.views} label="Lượt xem" />
+            <Stat icon={<HeartIcon />} value={v.likes} label="Lượt tim" />
+            <Stat icon={<CommentIcon />} value={v.comments} label="Bình luận" />
+          </View>
+          <Pill text={st.text} tone={st.tone} small />
+          <View style={s.moneyRow}>
+            <Text style={s.money}>{money(v.rewards, currency)}</Text>
+            <Text style={ui.muted}>
+              RPM {rpm != null ? money(rpm, currency, 4) : '—'}
+            </Text>
+          </View>
         </View>
-      </View>
+        {onPress && <Text style={s.chevron}>›</Text>}
+      </Pressable>
     </View>
   );
 }
@@ -136,6 +148,8 @@ const s = StyleSheet.create({
   note: { marginBottom: 4 },
   more: { marginTop: 4, textAlign: 'center' },
   item: { flexDirection: 'row', paddingVertical: 10, gap: 12 },
+  pressed: { opacity: 0.7 },
+  chevron: { alignSelf: 'center', color: C.text3, fontSize: 24, lineHeight: 26 },
   sep: { borderTopWidth: 1, borderColor: C.line },
   thumb: { width: 54, height: 96, borderRadius: 6, backgroundColor: C.bg4 },
   body: { flex: 1, minWidth: 0, gap: 4 },

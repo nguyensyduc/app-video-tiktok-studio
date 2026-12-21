@@ -8,6 +8,7 @@ import { useTiktok } from '../store';
 import { StudioRefresher } from '../StudioRefresher';
 import { ChannelDetail } from './ChannelDetail';
 import { ChannelRow } from './ChannelRow';
+import { DraggableList } from './DraggableList';
 import { MonthPicker, monthLabelOf } from './MonthPicker';
 import { ProxyForm } from './ProxyForm';
 import { ProxyGroup } from './ProxyGroup';
@@ -26,6 +27,8 @@ export function ChannelsScreen() {
   const [openId, setOpenId] = useState<string | null>(null);
   /** Form proxy: 'new' = thêm, mã proxy = sửa, null = đóng */
   const [proxyForm, setProxyForm] = useState<string | null>(null);
+  /** Đang kéo đổi vị trí proxy → khoá cuộn */
+  const [dragging, setDragging] = useState(false);
   // Cập nhật "x phút trước" và mốc 0h mỗi phút
   const [now, setNow] = useState(Date.now());
   useEffect(() => {
@@ -90,6 +93,7 @@ export function ChannelsScreen() {
   return (
     <>
       <ScrollView
+        scrollEnabled={!dragging}
         contentContainerStyle={s.content}
         refreshControl={<RefreshControl refreshing={false} onRefresh={() => refreshAll()} tintColor={C.text2} />}>
         <View style={s.titleRow}>
@@ -156,14 +160,22 @@ export function ChannelsScreen() {
           </View>
         ) : (
           <View style={s.groups}>
-            {proxies.map((p) => {
-              const list = accounts.filter((a) => a.proxyId === p.id);
-              return (
-                <ProxyGroup key={p.id} proxy={p} count={list.length} now={now} onEdit={() => setProxyForm(p.id)}>
-                  {list.map(row)}
-                </ProxyGroup>
-              );
-            })}
+            {/* Nhấn giữ đầu nhóm proxy rồi kéo lên/xuống để đổi vị trí */}
+            <DraggableList
+              items={proxies}
+              keyOf={(p) => p.id}
+              gap={14}
+              onMove={(id, to) => useTiktok.getState().moveProxy(id, to)}
+              onDragChange={setDragging}
+              renderItem={(p, drag) => {
+                const list = accounts.filter((a) => a.proxyId === p.id);
+                return (
+                  <ProxyGroup proxy={p} count={list.length} now={now} onEdit={() => setProxyForm(p.id)} drag={drag}>
+                    {list.map(row)}
+                  </ProxyGroup>
+                );
+              }}
+            />
             {direct.length > 0 && (
               <ProxyGroup count={direct.length} now={now}>
                 {direct.map(row)}

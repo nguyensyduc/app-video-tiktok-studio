@@ -4,6 +4,7 @@ import type { TiktokProxy } from '../../core';
 import { ago } from '../format';
 import { checkSummary, nativeConfigOf, proxyAddress, proxyTitle, typeLabel } from '../proxy';
 import { ProxyProbe } from '../ProxyProbe';
+import type { DragHandle } from './DraggableList';
 import { useTiktok } from '../store';
 import { C, RADIUS } from './theme';
 
@@ -16,6 +17,7 @@ export function ProxyGroup({
   count,
   now,
   onEdit,
+  drag,
   children,
 }: {
   /** undefined → nhóm tài khoản không dùng proxy */
@@ -23,6 +25,8 @@ export function ProxyGroup({
   count: number;
   now: number;
   onEdit?: () => void;
+  /** Có khi nằm trong DraggableList: nhấn giữ đầu nhóm rồi kéo để đổi vị trí */
+  drag?: DragHandle;
   children?: React.ReactNode;
 }) {
   const [probe, setProbe] = useState(0);
@@ -62,14 +66,17 @@ export function ProxyGroup({
 
   return (
     <View style={s.group}>
-      <View style={s.head}>
+      <View style={[s.head, drag?.dragging && s.headDragging]}>
         <Pressable
           style={s.titleLine}
           onPress={() => setOpen((v) => !v)}
+          onLongPress={drag?.start}
+          onPressOut={drag?.release}
+          delayLongPress={350}
           hitSlop={4}
           accessibilityRole="button"
           accessibilityState={{ expanded: open }}
-          accessibilityHint={open ? 'Thu gọn' : 'Xem chi tiết proxy'}>
+          accessibilityHint={`${open ? 'Thu gọn' : 'Xem chi tiết proxy'}${drag ? '. Nhấn giữ rồi kéo để đổi vị trí' : ''}`}>
           <Text style={s.chevron}>{open ? '▾' : '▸'}</Text>
           <Text style={s.title} numberOfLines={1}>
             {proxy ? proxyTitle(proxy) : 'Mạng hiện tại (không proxy)'}
@@ -159,6 +166,7 @@ const s = StyleSheet.create({
     borderColor: C.line2,
     borderRadius: RADIUS,
   },
+  headDragging: { borderColor: C.accent },
   titleLine: { flexDirection: 'row', alignItems: 'center', gap: 8 },
   chevron: { width: 12, color: C.text3, fontSize: 13 },
   metaLine: { flexDirection: 'row', alignItems: 'center', gap: 8 },

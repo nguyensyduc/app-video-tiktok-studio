@@ -60,6 +60,8 @@ interface TiktokStore {
   saveProxy(p: Omit<TiktokProxy, 'hasPassword'>, password: string | undefined): Promise<string>;
   removeProxy(id: string): void;
   setProxyCheck(id: string, check: ProxyCheck): void;
+  /** Đổi vị trí proxy trong danh sách (kéo thả): proxy `id` chuyển tới vị trí `to` */
+  moveProxy(id: string, to: number): void;
   rename(id: string, label: string): void;
   remove(id: string): Promise<void>;
   openStudio(id: string): void;
@@ -341,6 +343,18 @@ export const useTiktok = create<TiktokStore>((set, get) => {
 
     setProxyCheck(id, check) {
       update((s) => ({ ...s, proxies: s.proxies.map((p) => (p.id === id ? { ...p, check } : p)) }));
+    },
+
+    moveProxy(id, to) {
+      update((s) => {
+        const from = s.proxies.findIndex((p) => p.id === id);
+        const target = Math.max(0, Math.min(to, s.proxies.length - 1));
+        if (from < 0 || from === target) return s;
+        const proxies = [...s.proxies];
+        const [moved] = proxies.splice(from, 1);
+        proxies.splice(target, 0, moved);
+        return { ...s, proxies };
+      });
     },
 
     rename(id, label) {

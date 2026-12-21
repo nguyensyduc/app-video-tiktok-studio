@@ -9,6 +9,8 @@ Khi xây dựng tính năng mới hoặc điều chỉnh bất kỳ chỗ nào, 
 - Tài khoản có proxy mà kho chưa gắn proxy → native phải từ chối, không tải bằng IP thật (xem `fetchThumb`, `downloadThumb`, `downloadAvatar`).
 - Không dùng `fetch` của JS cho request của tài khoản có proxy: `fetch` không đi qua proxy và lộ UA của app. Đi qua native (`TTDataStore`) với proxy của kho `storeId`.
 - WebRTC luôn tắt trong WebView TikTok (`webRTCDisabled`): STUN gửi bằng UDP, không qua proxy → lộ IP thật.
+- Không mở link bằng `Linking.openURL` (Safari / app TikTok) và không đưa link vào `Share` (bảng chia sẻ của iOS tự tải trang làm ảnh xem trước, kể cả link nằm trong chữ): đều đi bằng IP thật. Chỉ chép link (`copyText` trong `native.ts`).
+- Cấu hình proxy native đặt `nw_proxy_config_set_failover_allowed(pc, false)`: proxy lỗi thì request lỗi, không tự nối thẳng. Đừng bỏ dòng này.
 - Đổi proxy đang dùng / gắn 2 tài khoản vào cùng 1 proxy phải cảnh báo người dùng.
 - Mật khẩu proxy lưu trong Keychain theo `proxyId`, không lưu trong store JS.
 - Khi review hoặc viết code mới, tự hỏi: "Request này đi ra bằng IP nào?" Nếu câu trả lời có thể là IP thật thì phải sửa.

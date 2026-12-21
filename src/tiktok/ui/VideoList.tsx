@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
-import { videoRpm, videosOfMonth, type VideoStat } from '../../core';
+import { videoCounts, videoRpm, videosOfMonth, type VideoStat } from '../../core';
 import { ago, compactNumber, dateTime, money } from '../format';
 import { useTiktok } from '../store';
 import { thumbUri } from '../thumbs';
@@ -98,6 +98,7 @@ function VideoRow({ v, currency, first, onPress }: { v: VideoStat; currency: str
   const uri = thumbUri(v.thumbFile);
   const rpm = videoRpm(v);
   const st = VIDEO_STATUS[v.status];
+  const n = videoCounts(v);
   return (
     <View style={!first && s.sep}>
       <Pressable
@@ -114,9 +115,9 @@ function VideoRow({ v, currency, first, onPress }: { v: VideoStat; currency: str
           </Text>
           <Text style={ui.sub}>{dateTime(v.publishedAt)}</Text>
           <View style={s.statsRow}>
-            <Stat icon={<EyeIcon />} value={v.views} label="Lượt xem" />
-            <Stat icon={<HeartIcon />} value={v.likes} label="Lượt tim" />
-            <Stat icon={<CommentIcon />} value={v.comments} label="Bình luận" />
+            <Stat icon={<EyeIcon />} value={n.views} label="Lượt xem" />
+            <Stat icon={<HeartIcon />} value={n.likes} label="Lượt tim" />
+            <Stat icon={<CommentIcon />} value={n.comments} label="Bình luận" />
           </View>
           <Pill text={st.text} tone={st.tone} small />
           <View style={s.moneyRow}>

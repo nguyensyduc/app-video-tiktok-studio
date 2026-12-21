@@ -1,4 +1,4 @@
-import { money, parseStudioResponses, parseVideoRewards, utcDateKey } from './parsers';
+import { money, parseStudioResponses, parseVideoInsight, utcDateKey } from './parsers';
 
 /**
  * Fixture theo ĐÚNG cấu trúc các API của TikTok Studio web (ghi lại 07/12/2026), số liệu và tiêu đề là giả.
@@ -229,46 +229,97 @@ describe('parseStudioResponses', () => {
   });
 });
 
-describe('parseVideoRewards (insight video_rewards_data)', () => {
-  /** Cấu trúc response thật của trang phân tích video (21/12/2026), các trường null khác bỏ bớt */
+describe('parseVideoInsight (insight màn chi tiết video)', () => {
+  /** Theo ĐÚNG cấu trúc response thật (21/12/2026), số liệu rút gọn, các trường null khác bỏ bớt */
+  const D0 = 1795478400; // 2026-11-24 0h UTC
   const entry = (sec: number, amount: number, status = 0) => ({
     name: String(sec),
     status,
     value: { amount, currency_code: 'USD', currency_symbol: '$', status },
   });
-  const body = (rewards: unknown, status_code = 0) => ({
-    status_code,
+  const rt = (value: number) => ({ is_after_7d: false, is_data_delay: false, value: { status: 0, value } });
+  const full = () => ({
+    status_code: 0,
     status_msg: '',
     vv_history: null,
-    video_vv_history_7d: null,
-    video_rewards_data: rewards,
+    video_like_history_7d: null,
+    video_info: {
+      aweme_id: '7711752435945016598',
+      create_time: 1795561200, // 24/11 23:00 UTC
+      desc: 'x',
+      statistics: { play_count: 1118, digg_count: 11, comment_count: 0, share_count: 0, collect_count: 2 },
+      video: { duration: 66731, height: 1920, width: 1080 },
+    },
+    video_rewards_data: {
+      interval: 2,
+      status: 0,
+      list: [0, 0.05, 0, 0, 0, 0, 0].map((a, i) => entry(D0 + i * 86400, a)),
+      total: { amount: 0.05, currency_code: 'USD', status: 0 },
+    },
+    video_vv_history_7d: [18, 1069, 12, 0, 3, 3, 1].map((value) => ({ status: 0, value })),
+    video_per_duration_realtime: rt(15.31),
+    video_total_duration_realtime: rt(19419),
+    video_finish_rate_realtime: rt(0.1065),
+    video_new_followers: { status: 0, value: 1 },
+    video_traffic_source_percent_realtime: {
+      is_after_7d: false,
+      value: {
+        status: 0,
+        value: [
+          { key: 'Search', str_value: '0.00', value: 0.004 },
+          { key: 'For You', str_value: '0.98', value: 0.98 },
+        ],
+      },
+    },
+    item_search_terms: { status: 0, value: [{ key: 'ワンダーワイス', str_value: '0.45', value: 0.455 }] },
+    video_retention_rate_realtime: {
+      value: { status: 0, peak_value: 2000, list: [{ timestamp: '1000', value: 0.86 }, { timestamp: '0', value: 1 }] },
+    },
   });
-  const D0 = 1795478400; // 2026-11-24 0h UTC
 
-  it('7 ngày đầu theo ngày UTC, cũ → mới, kèm tổng', () => {
-    const list = [0, 0.05, 0, 0, 0, 0, 0].map((a, i) => entry(D0 + i * 86400, a));
-    const r = parseVideoRewards(
-      body({ interval: 2, status: 0, list: list.reverse(), total: { amount: 0.05, currency_code: 'USD', status: 0 } }),
-    );
-    expect(r?.total).toBe(0.05);
-    expect(r?.days).toHaveLength(7);
-    expect(r?.days[0]).toEqual({ date: '2026-11-24', amount: 0 });
-    expect(r?.days[1]).toEqual({ date: '2026-11-25', amount: 0.05 });
-    expect(r?.days[6].date).toBe('2026-11-30');
+  it('đọc đủ các mục', () => {
+    const r = parseVideoInsight(full());
+    expect(r).toMatchObject({
+      plays: 1118,
+      likes: 11,
+      comments: 0,
+      shares: 0,
+      saves: 2,
+      durationSec: 66.7,
+      avgWatchSec: 15.31,
+      totalWatchSec: 19419,
+      finishRate: 0.1065,
+      newFollowers: 1,
+      searchTerms: [{ key: 'ワンダーワイス', share: 0.455 }],
+      retention: [
+        { sec: 0, rate: 1 },
+        { sec: 1, rate: 0.86 },
+      ],
+    });
+    expect(r?.traffic?.map((t) => t.key)).toEqual(['For You', 'Search']); // nhiều trước
+    expect(r?.rewards?.[1]).toEqual({ date: '2026-11-25', value: 0.05 });
+    expect(r?.rewards).toHaveLength(7);
   });
 
-  it('ngày TikTok chưa có số → amount null', () => {
-    const r = parseVideoRewards(body({ status: 0, list: [entry(D0, 0.1), entry(D0 + 86400, 0, 2)] }));
-    expect(r).toEqual({ days: [{ date: '2026-11-24', amount: 0.1 }, { date: '2026-11-25', amount: null }] });
+  it('lượt xem theo ngày: cùng ngày với thu nhập, không có thu nhập thì đếm từ ngày đăng (UTC)', () => {
+    expect(parseVideoInsight(full())?.views?.slice(0, 2)).toEqual([
+      { date: '2026-11-24', value: 18 },
+      { date: '2026-11-25', value: 1069 },
+    ]);
+    const noRewards = { ...full(), video_rewards_data: null };
+    expect(parseVideoInsight(noRewards)?.views?.[0]).toEqual({ date: '2026-11-24', value: 18 });
   });
 
-  it('status ≠ 0 (không có số cho video) → days rỗng', () => {
-    expect(parseVideoRewards(body({ status: 2, total: { status: 2 } }))).toEqual({ days: [] });
+  it('ngày chưa có số → null; thu nhập status ≠ 0 → []', () => {
+    const b = full();
+    b.video_rewards_data.list[1] = entry(D0 + 86400, 0, 2);
+    expect(parseVideoInsight(b)?.rewards?.[1]).toEqual({ date: '2026-11-25', value: null });
+    expect(parseVideoInsight({ status_code: 0, video_rewards_data: { status: 2, total: { status: 2 } } })?.rewards).toEqual([]);
   });
 
-  it('response lỗi / thiếu video_rewards_data → null (không lưu)', () => {
-    expect(parseVideoRewards(body({ status: 0, list: [] }, 8))).toBeNull();
-    expect(parseVideoRewards(body(null))).toBeNull();
-    expect(parseVideoRewards('x')).toBeNull();
+  it('response lỗi → null; trường lạ bị bỏ qua', () => {
+    expect(parseVideoInsight({ status_code: 8 })).toBeNull();
+    expect(parseVideoInsight('x')).toBeNull();
+    expect(parseVideoInsight({ status_code: 0, video_finish_rate_realtime: rt(7), item_search_terms: { status: 0, value: 'x' } })).toEqual({});
   });
 });

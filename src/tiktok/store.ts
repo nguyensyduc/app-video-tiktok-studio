@@ -5,7 +5,7 @@ import {
   ChannelDataSchema,
   mergeParsed,
   monthKey,
-  setVideoRewards,
+  setVideoInsight,
   TiktokStateSchema,
   type ParsedStudio,
   type ProxyCheck,
@@ -18,7 +18,10 @@ import { nativeConfigOf } from './proxy';
 import { planRefetch, type RefetchPlan } from './refetch';
 import { downloadThumb, downloadThumbFile, pruneThumbs, runPool, THUMB_PARALLEL, thumbFileOf, thumbsToFetch, videoThumbsToFetch } from './thumbs';
 import type { RefreshResult } from './StudioRefresher';
-import type { VideoRewardsResult } from './VideoRewardsFetcher';
+import { fetchVideoInsightDirect, rememberInsightParams } from './insight';
+import { forgetStudioCache } from './studioCache';
+import { refreshDirect, rememberStudioTemplates } from './studioDirect';
+import type { VideoInsightResult } from './VideoInsightFetcher';
 
 /**
  * Bản mobile của renderer/store/tiktok.ts + main/tiktok/ipc.ts (desktop): danh sách tài khoản, số liệu,
@@ -58,11 +61,12 @@ interface TiktokStore {
   /** Tài khoản đang mở cửa sổ Studio (đăng nhập / xem trực tiếp) */
   studio: string | null;
   /**
-   * Đang đọc thu nhập theo ngày của một video (mỗi lần một video). ready: đã gắn proxy → mount VideoRewardsFetcher.
+   * Đang đọc số liệu chi tiết của một video (mỗi lần một video). Gọi thẳng trước (insight.ts); không được thì
+   * page = true → mount VideoInsightFetcher (trang video, đã gắn proxy).
    */
-  videoFetch: { id: string; video: string; ready: boolean } | null;
-  /** videoId → lỗi lần đọc thu nhập theo ngày gần nhất (không lưu) */
-  videoRewardsError: Record<string, string>;
+  videoFetch: { id: string; video: string; page: boolean } | null;
+  /** videoId → lỗi lần đọc số liệu chi tiết gần nhất (không lưu) */
+  videoInsightError: Record<string, string>;
   load(): Promise<void>;
   /** Thêm tài khoản (dùng proxy proxyId, hoặc mạng trực tiếp) rồi mở cửa sổ đăng nhập */
   add(proxyId?: string): void;
@@ -85,10 +89,10 @@ interface TiktokStore {
   setStep(id: string, text: string): void;
   /** StudioRefresher xong (gọi đúng một lần cho mỗi lần làm mới) */
   finishRefresh(id: string, r: RefreshResult): Promise<void>;
-  /** Người dùng bấm vào video: đọc thu nhập 7 ngày đầu qua trang phân tích video (VideoRewardsFetcher) */
-  loadVideoRewards(id: string, videoId: string): void;
-  /** VideoRewardsFetcher xong (gọi đúng một lần) */
-  finishVideoRewards(r: VideoRewardsResult): void;
+  /** Mở màn chi tiết video: đọc số liệu chi tiết (gọi thẳng, không được thì qua trang video) */
+  loadVideoInsight(id: string, videoId: string): void;
+  /** Xong (gọi đúng một lần cho mỗi lần đọc) */
+  finishVideoInsight(r: VideoInsightResult): void;
 }
 
 export { newId };
@@ -257,6 +261,32 @@ export const useTiktok = create<TiktokStore>((set, get) => {
     }));
   };
 
+  /** Kết quả một lần làm mới (bằng trang hoặc gọi thẳng) → state, avatar, ảnh bìa */
+  const applyResult = (id: string, plan: RefetchPlan | undefined, r: RefreshResult) => {
+    if (r.kind === 'ok') {
+      const knownKey = account(id)?.avatarKey;
+      apply(id, r.parsed);
+      // Lần mở trang: lưu tham số + mẫu URL để lần sau gọi thẳng (kể cả sau khi mở lại app – Keychain, studioCache.ts)
+      rememberInsightParams(id, r.insightParams).then(() => rememberStudioTemplates(id, r.studioUrls));
+      // Đã đọc đủ tới đầu tháng trước → các lần làm mới trong 1 ngày tới chỉ đọc tháng này (refetch.ts)
+      if (plan?.postsFull && r.postsDone) markPostsFull(id);
+      // Lần này không đọc API user (refetch.ts) → nhận diện avatar của kênh bằng mã ảnh đã lưu, không lấy bừa
+      // ảnh đầu tiên trên trang (có thể là avatar người khác)
+      const known = r.parsed.avatarUri || r.parsed.avatarUrl || !knownKey ? r.parsed : { avatarUri: knownKey };
+      const avatarUrl = pickAvatar(known, r.avatarUrls);
+      if (avatarUrl) updateAvatar(id, avatarUrl);
+      else if (r.parsed.avatarUri) clearWrongAvatar(id, r.parsed.avatarUri);
+      updateThumbs(id, r.parsed.punished);
+      pruneVideoThumbs(id);
+      updateVideoThumbs(id, r.parsed.videos);
+    } else if (r.kind === 'expired') {
+      setStatus(id, 'expired', EXPIRED);
+      forgetStudioCache(id);
+    } else {
+      setStatus(id, 'error', r.message);
+    }
+  };
+
   /** Tài khoản đang gắn proxy, sắp vào `active` (tính vào giới hạn MAX_PARALLEL) */
   const starting = new Set<string>();
 
@@ -277,8 +307,30 @@ export const useTiktok = create<TiktokStore>((set, get) => {
         setBusy(id, null);
         return;
       }
-      setBusy(id, 'Đang mở trang Monetization…');
       const plan = planRefetch(account(id), get().state?.data[id]);
+      // Gọi thẳng API Studio trước (studioDirect.ts) – không được thì mở trang Monetization như cũ
+      setBusy(id, 'Đang đọc số liệu…');
+      const t0 = Date.now();
+      let direct = null;
+      try {
+        direct = await refreshDirect(id, plan, !!account(id)?.proxyId);
+      } catch (e) {
+        // Native từ chối vì kho chưa gắn proxy → dừng, không mở trang (tránh IP thật)
+        setStatus(id, 'error', e instanceof Error ? e.message : String(e));
+        setBusy(id, null);
+        return;
+      }
+      if (__DEV__) console.log(`[StudioDirect] ${direct ? `ok ${direct.ms}ms ${direct.timeline}` : `không được → mở trang ${Date.now() - t0}ms`}`);
+      if (!account(id)) {
+        setBusy(id, null);
+        return;
+      }
+      if (direct) {
+        applyResult(id, plan, { kind: 'ok', ...direct, avatarUrls: [], insightParams: null, studioUrls: [] });
+        setBusy(id, null);
+        return;
+      }
+      setBusy(id, 'Đang mở trang Monetization…');
       set((s) => ({ active: [...s.active, id], refetch: { ...s.refetch, [id]: plan } }));
     } finally {
       starting.delete(id);
@@ -334,7 +386,7 @@ export const useTiktok = create<TiktokStore>((set, get) => {
     queue: [],
     studio: null,
     videoFetch: null,
-    videoRewardsError: {},
+    videoInsightError: {},
 
     async load() {
       let state: TiktokState | null = null;
@@ -436,6 +488,7 @@ export const useTiktok = create<TiktokStore>((set, get) => {
         return { ...s, accounts: s.accounts.filter((a) => a.id !== id), data };
       });
       await removeStore(id);
+      await forgetStudioCache(id);
       await pruneThumbs(id, null);
     },
 
@@ -510,73 +563,75 @@ export const useTiktok = create<TiktokStore>((set, get) => {
         delete refetch[id];
         return { active: s.active.filter((a) => a !== id), refetch };
       });
-      if (r.kind === 'ok') {
-        const knownKey = account(id)?.avatarKey;
-        apply(id, r.parsed);
-        // Đã đọc đủ tới đầu tháng trước → các lần làm mới trong 1 ngày tới chỉ đọc tháng này (refetch.ts)
-        if (plan?.postsFull && r.postsDone) markPostsFull(id);
-        // Lần này không đọc API user (refetch.ts) → nhận diện avatar của kênh bằng mã ảnh đã lưu, không lấy bừa
-        // ảnh đầu tiên trên trang (có thể là avatar người khác)
-        const known = r.parsed.avatarUri || r.parsed.avatarUrl || !knownKey ? r.parsed : { avatarUri: knownKey };
-        const avatarUrl = pickAvatar(known, r.avatarUrls);
-        if (avatarUrl) updateAvatar(id, avatarUrl);
-        else if (r.parsed.avatarUri) clearWrongAvatar(id, r.parsed.avatarUri);
-        updateThumbs(id, r.parsed.punished);
-        pruneVideoThumbs(id);
-        updateVideoThumbs(id, r.parsed.videos);
-      } else if (r.kind === 'expired') {
-        setStatus(id, 'expired', EXPIRED);
-      } else {
-        setStatus(id, 'error', r.message);
-      }
+      applyResult(id, plan, r);
       setBusy(id, null);
       pump();
     },
 
-    loadVideoRewards(id, videoId) {
+    loadVideoInsight(id, videoId) {
       const { busy, active, queue, studio, videoFetch } = get();
       const acc = account(id);
       if (!acc || videoFetch) return;
-      const fail = (message: string) => set((s) => ({ videoRewardsError: { ...s.videoRewardsError, [videoId]: message } }));
+      const fail = (message: string) => set((s) => ({ videoInsightError: { ...s.videoInsightError, [videoId]: message } }));
       if (acc.status === 'new' || acc.status === 'expired') {
-        fail('Tài khoản chưa đăng nhập hoặc đã hết phiên – đăng nhập lại rồi bấm lại vào video.');
+        fail('Tài khoản chưa đăng nhập hoặc đã hết phiên – đăng nhập lại rồi thử lại.');
         return;
       }
-      // Không mở song song với làm mới / cửa sổ Studio của cùng tài khoản
+      // Không chạy song song với làm mới / cửa sổ Studio của cùng tài khoản
       if (busy[id] || active.includes(id) || queue.includes(id) || starting.has(id) || studio === id) {
-        fail('Tài khoản đang làm mới hoặc đang mở Studio – đợi xong rồi bấm lại vào video.');
+        fail('Tài khoản đang làm mới hoặc đang mở Studio – đợi xong rồi bấm Thử lại.');
         return;
       }
       set((s) => {
-        const videoRewardsError = { ...s.videoRewardsError };
-        delete videoRewardsError[videoId];
-        return { videoRewardsError, videoFetch: { id, video: videoId, ready: false } };
+        const videoInsightError = { ...s.videoInsightError };
+        delete videoInsightError[videoId];
+        return { videoInsightError, videoFetch: { id, video: videoId, page: false } };
       });
       setBusy(id, 'Đang gắn proxy…');
-      prepareNetwork(id).then((err) => {
-        if (get().videoFetch?.video !== videoId) return;
+      const current = () => get().videoFetch?.video === videoId;
+      (async () => {
+        // Gắn proxy cho kho TRƯỚC mọi request (gọi thẳng lẫn trang video). Lỗi → không gọi gì.
+        const err = await prepareNetwork(id);
+        if (!current()) return;
         if (err) {
-          set({ videoFetch: null });
-          setBusy(id, null);
-          fail(err);
+          get().finishVideoInsight({ kind: 'error', message: err });
           return;
         }
-        setBusy(id, 'Đang đọc thu nhập theo ngày của video…');
-        set({ videoFetch: { id, video: videoId, ready: true } });
-      });
+        setBusy(id, 'Đang đọc số liệu video…');
+        const t0 = Date.now();
+        let direct = null;
+        try {
+          direct = await fetchVideoInsightDirect(id, videoId, !!acc.proxyId);
+        } catch (e) {
+          // Native từ chối vì kho chưa gắn proxy → dừng, không thử cách khác
+          if (current()) get().finishVideoInsight({ kind: 'error', message: e instanceof Error ? e.message : String(e) });
+          return;
+        }
+        if (!current()) return;
+        if (__DEV__) console.log(`[VideoInsight] gọi thẳng: ${direct ? 'ok' : 'không được → mở trang video'} ${Date.now() - t0}ms`);
+        if (direct) {
+          get().finishVideoInsight({ kind: 'ok', data: direct, params: null });
+          return;
+        }
+        set({ videoFetch: { id, video: videoId, page: true } });
+      })();
     },
 
-    finishVideoRewards(r) {
+    finishVideoInsight(r) {
       const f = get().videoFetch;
       if (!f) return;
       set({ videoFetch: null });
       setBusy(f.id, null);
       if (r.kind === 'ok') {
-        update((s) => (s.data[f.id] ? { ...s, data: { ...s.data, [f.id]: setVideoRewards(s.data[f.id], f.video, r.data) } } : s));
+        rememberInsightParams(f.id, r.params);
+        update((s) => (s.data[f.id] ? { ...s, data: { ...s.data, [f.id]: setVideoInsight(s.data[f.id], f.video, r.data) } } : s));
       } else {
-        if (r.kind === 'expired') setStatus(f.id, 'expired', EXPIRED);
+        if (r.kind === 'expired') {
+          setStatus(f.id, 'expired', EXPIRED);
+          forgetStudioCache(f.id);
+        }
         const message = r.kind === 'expired' ? 'Hết phiên đăng nhập – bấm "Đăng nhập lại" rồi thử lại.' : r.message;
-        set((s) => ({ videoRewardsError: { ...s.videoRewardsError, [f.video]: message } }));
+        set((s) => ({ videoInsightError: { ...s.videoInsightError, [f.video]: message } }));
       }
       pump();
     },

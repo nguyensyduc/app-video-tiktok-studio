@@ -28,6 +28,8 @@ export function RecentBars({
   today,
   short,
   showByDefault = 'latest',
+  format,
+  title = 'Doanh thu theo ngày',
 }: {
   days: DayRevenue[];
   currency: string;
@@ -36,7 +38,12 @@ export function RecentBars({
   short?: boolean;
   /** Chưa chạm cột nào thì ghi số của: ngày mới nhất có số (mặc định) / ngày cao nhất */
   showByDefault?: 'latest' | 'max';
+  /** Cách ghi số (mặc định: tiền theo currency) */
+  format?: (n: number) => string;
+  /** Mô tả cho trình đọc màn hình */
+  title?: string;
 }) {
+  const fmt = (n: number | null) => (n == null ? '' : format ? format(n) : money(n, currency));
   const [picked, setPicked] = useState<string | null>(null);
   const max = Math.max(0, ...days.map((d) => d.revenue ?? 0));
   const lastWithData = [...days].reverse().find((d) => d.revenue != null)?.date;
@@ -44,11 +51,11 @@ export function RecentBars({
   const fallback = showByDefault === 'max' ? (maxDay ?? lastWithData) : lastWithData;
   const shown = picked && days.some((d) => d.date === picked) ? picked : fallback;
   const label = days
-    .map((d) => `${dayLabel(d.date, today)}: ${d.revenue == null ? 'chưa có số' : money(d.revenue, currency)}`)
+    .map((d) => `${dayLabel(d.date, today)}: ${d.revenue == null ? 'chưa có số' : fmt(d.revenue)}`)
     .join(', ');
 
   return (
-    <View style={s.bars} accessible accessibilityRole="image" accessibilityLabel={`Doanh thu theo ngày. ${label}`}>
+    <View style={s.bars} accessible accessibilityRole="image" accessibilityLabel={`${title}. ${label}`}>
       {days.map((d) => {
         const missing = d.revenue == null;
         // Cột 0 vẫn thấy được (vạch 2 trên đường nền); cột > 0 tối thiểu 4 để không biến mất
@@ -61,7 +68,7 @@ export function RecentBars({
                 // Nhãn rộng hơn cột (cột hẹp khi có 7 cột) – canh giữa trên cột, tràn sang hai bên
                 <View style={s.valueBox}>
                   <Text style={[s.value, d.date === picked && s.valuePicked]} numberOfLines={1}>
-                    {missing ? 'Chưa có số' : money(d.revenue, currency)}
+                    {missing ? 'Chưa có số' : fmt(d.revenue)}
                   </Text>
                 </View>
               )}

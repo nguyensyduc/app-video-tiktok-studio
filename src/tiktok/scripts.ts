@@ -52,32 +52,35 @@ true;`;
 export const videoAnalyticsUrl = (videoId: string) => `https://www.tiktok.com/tiktokstudio/analytics/${videoId}`;
 
 /**
- * Chèn vào trang phân tích video (VideoRewardsFetcher) khi trang tải xong. Như watchScript, chỉ QUAN SÁT: chờ trang tự
- * gọi insight video_rewards_data của đúng video này, rồi gọi lại đúng URL đó MỘT lần bằng fetch của trang (cùng
- * cookie, cùng tham số chung – tự dựng URL thiếu tz_offset / device_id… thì TikTok không trả số) và gửi body về app
- * ('rewards'). Gọi lại vì app không bọc fetch của trang để đọc lén response.
+ * Chèn vào trang phân tích video (VideoInsightFetcher – khi chưa gọi thẳng được, xem insight.ts) lúc trang tải xong.
+ * Như watchScript, chỉ QUAN SÁT: chờ trang tự gọi insight của đúng video này, rồi gọi lại URL đó MỘT lần bằng fetch của
+ * trang (cùng cookie, cùng tham số chung) nhưng xin đủ `types`, gửi body + URL gốc về app ('insight') – app giữ tham số
+ * chung để lần sau gọi thẳng.
  */
-export const rewardsWatchScript = (ev: string, videoId: string) => `(function () {
+export const insightWatchScript = (ev: string, videoId: string, types: readonly string[]) => `(function () {
   ${POST(ev)}
   var vid = ${JSON.stringify(videoId)};
+  var types = ${JSON.stringify(types)};
   var done = false;
-  var isRewards = function (name) {
+  var isVideoInsight = function (name) {
     try {
       var u = new URL(name);
       if (u.hostname.slice(-10) !== 'tiktok.com' || u.pathname.indexOf('/data/insight') < 0) return false;
       var reqs = JSON.parse(u.searchParams.get('type_requests') || '[]');
-      return Array.isArray(reqs) && reqs.some(function (r) { return r && r.insigh_type === 'video_rewards_data' && String(r.aweme_id) === vid; });
+      return Array.isArray(reqs) && reqs.some(function (r) { return r && String(r.aweme_id) === vid; });
     } catch (e) { return false; }
   };
   var check = function (list) {
     for (var i = 0; i < list.length && !done; i++) {
-      if (!isRewards(list[i].name)) continue;
+      if (!isVideoInsight(list[i].name)) continue;
       done = true;
-      var url = list[i].name;
+      var orig = list[i].name;
+      var u = new URL(orig);
+      u.searchParams.set('type_requests', JSON.stringify(types.map(function (t) { return { insigh_type: t, aweme_id: vid }; })));
       setTimeout(function () {
-        fetch(url, { credentials: 'include' }).then(function (r) { return r.text(); })
-          .then(function (t) { post(JSON.stringify({ type: 'rewards', body: t.slice(0, 200000) })); })
-          .catch(function (e) { post(JSON.stringify({ type: 'rewardsError', message: String(e).slice(0, 200) })); });
+        fetch(u.toString(), { credentials: 'include' }).then(function (r) { return r.text(); })
+          .then(function (t) { post(JSON.stringify({ type: 'insight', url: orig, body: t.slice(0, 1500000) })); })
+          .catch(function (e) { post(JSON.stringify({ type: 'insightError', message: String(e).slice(0, 200) })); });
       }, 300 + Math.random() * 600);
     }
   };
@@ -87,8 +90,8 @@ export const rewardsWatchScript = (ev: string, videoId: string) => `(function ()
 true;`;
 
 /** 10 video/trang. Đủ cho tháng này + tháng trước với kênh đăng ~4 video/ngày. */
-const MAX_POST_PAGES = 15;
-const VIEW_DAYS = 31;
+export const MAX_POST_PAGES = 15;
+export const VIEW_DAYS = 31;
 
 /**
  * Giống ENRICH_SCRIPT của bản desktop (main/tiktok/session.ts), thêm bước gọi lại `urls` (API trang đã gọi) vì app

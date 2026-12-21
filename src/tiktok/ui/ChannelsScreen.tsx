@@ -3,7 +3,7 @@ import { ActivityIndicator, Alert, AppState, Pressable, RefreshControl, ScrollVi
 import { computeStats } from '../../core';
 import { compactNumber, money } from '../format';
 import { LoginModal } from '../LoginModal';
-import { VideoRewardsFetcher } from '../VideoRewardsFetcher';
+import { VideoInsightFetcher } from '../VideoInsightFetcher';
 import { multiAccountSupported, storeIdOf } from '../native';
 import { useTiktok } from '../store';
 import { StudioRefresher } from '../StudioRefresher';
@@ -222,7 +222,7 @@ export function ChannelsScreen() {
         }}
       />
       <RefreshHost />
-      <VideoRewardsHost />
+      <VideoInsightHost />
       <StudioHost />
     </>
   );
@@ -248,16 +248,16 @@ function RefreshHost() {
   );
 }
 
-/** WebView ẩn đọc thu nhập theo ngày của video người dùng vừa bấm – chỉ mount sau khi đã gắn proxy (ready) */
-function VideoRewardsHost() {
+/** WebView ẩn mở trang video khi không gọi thẳng được số liệu chi tiết – chỉ mount sau khi đã gắn proxy (page) */
+function VideoInsightHost() {
   const f = useTiktok((s) => s.videoFetch);
-  if (!f?.ready) return null;
+  if (!f?.page) return null;
   return (
-    <VideoRewardsFetcher
+    <VideoInsightFetcher
       key={`${f.id}:${f.video}`}
       dataStoreId={storeIdOf(f.id)}
       videoId={f.video}
-      onDone={(r) => useTiktok.getState().finishVideoRewards(r)}
+      onDone={(r) => useTiktok.getState().finishVideoInsight(r)}
     />
   );
 }

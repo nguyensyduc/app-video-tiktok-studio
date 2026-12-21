@@ -75,12 +75,44 @@ export const THUMB_FILE_RE = /^[a-f0-9]{12}\/\d{1,25}\.jpg$/;
  * đăng tới lần làm mới gần nhất, không phải riêng trong một tháng. Studio web không trả view đủ điều kiện / RPM của
  * từng video – RPM do app tự tính (videoRpm).
  */
+/** Số của một ngày (ngày UTC như doanh thu theo ngày của kênh). value null: TikTok chưa có số ngày đó. */
+export const VideoDayValueSchema = z.object({ date: DateKeySchema, value: z.number().nullable() });
+export type VideoDayValue = z.infer<typeof VideoDayValueSchema>;
+/** Một mục và tỉ lệ của nó (0–1): nguồn lượt xem, từ khoá tìm kiếm */
+export const VideoShareSchema = z.object({ key: z.string().max(120), share: z.number().min(0).max(1) });
+export type VideoShare = z.infer<typeof VideoShareSchema>;
+
 /**
- * Thu nhập một ngày trong 7 ngày đầu sau khi đăng (insight video_rewards_data – parsers.ts parseVideoRewards).
- * date: ngày UTC như doanh thu theo ngày của kênh; amount null: TikTok chưa có số ngày đó.
+ * Số liệu chi tiết của một video từ insight của trang phân tích video (parsers.ts parseVideoInsight). Chỉ đọc khi
+ * người dùng mở màn chi tiết video. Số theo ngày chỉ có cho 7 ngày đầu sau khi đăng; các số khác là tổng tới lúc đọc.
  */
-export const VideoDayRewardSchema = z.object({ date: DateKeySchema, amount: z.number().nullable() });
-export type VideoDayReward = z.infer<typeof VideoDayRewardSchema>;
+export const VideoInsightSchema = z.object({
+  /** Thu nhập theo ngày, 7 ngày đầu. [] : TikTok không có số cho video này */
+  rewards: z.array(VideoDayValueSchema).max(31).optional(),
+  /** Lượt xem theo ngày, 7 ngày đầu */
+  views: z.array(VideoDayValueSchema).max(31).optional(),
+  plays: z.number().min(0).optional(),
+  likes: z.number().min(0).optional(),
+  comments: z.number().min(0).optional(),
+  shares: z.number().min(0).optional(),
+  saves: z.number().min(0).optional(),
+  /** Người theo dõi mới nhờ video */
+  newFollowers: z.number().min(0).optional(),
+  /** Thời lượng video (giây) */
+  durationSec: z.number().min(0).optional(),
+  /** Thời gian xem trung bình / tổng thời gian xem (giây) */
+  avgWatchSec: z.number().min(0).optional(),
+  totalWatchSec: z.number().min(0).optional(),
+  /** Tỉ lệ xem hết (0–1) */
+  finishRate: z.number().min(0).max(1).optional(),
+  /** Nguồn lượt xem (key tiếng Anh của TikTok: For You, Search…) */
+  traffic: z.array(VideoShareSchema).max(20).optional(),
+  /** Từ khoá tìm kiếm dẫn tới video */
+  searchTerms: z.array(VideoShareSchema).max(20).optional(),
+  /** Tỉ lệ người xem còn ở lại theo giây */
+  retention: z.array(z.object({ sec: z.number().min(0), rate: z.number().min(0).max(1) })).max(600).optional(),
+});
+export type VideoInsight = z.infer<typeof VideoInsightSchema>;
 
 export const VideoStatSchema = z.object({
   id: z.string().regex(/^\d{1,25}$/),
@@ -97,10 +129,10 @@ export const VideoStatSchema = z.object({
   thumbFile: z.string().regex(THUMB_FILE_RE).optional(),
   /** Lần làm mới gần nhất đọc được video này */
   updatedAt: z.number(),
-  /** Thu nhập theo ngày, 7 ngày đầu sau khi đăng – chỉ đọc khi người dùng bấm vào video. [] : TikTok không có số */
-  dailyRewards: z.array(VideoDayRewardSchema).max(31).optional(),
-  /** Lúc đọc dailyRewards */
-  dailyRewardsAt: z.number().optional(),
+  /** Số liệu chi tiết – chỉ đọc khi người dùng mở màn chi tiết video */
+  insight: VideoInsightSchema.optional(),
+  /** Lúc đọc insight */
+  insightAt: z.number().optional(),
 });
 export type VideoStat = z.infer<typeof VideoStatSchema>;
 

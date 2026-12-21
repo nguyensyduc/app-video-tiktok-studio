@@ -94,6 +94,8 @@ export function ProxyProbe({
         style={s.web}
         source={{ uri: PAGES[page] }}
         dataStoreIdentifier={storeId}
+        // Như mọi WebView khác của app: WebRTC gửi STUN bằng UDP, không qua proxy → tắt hẳn
+        webRTCDisabled
         injectedJavaScript={READ_BODY}
         onMessage={onMessage}
         cacheEnabled={false}

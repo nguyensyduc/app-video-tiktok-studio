@@ -1,5 +1,13 @@
-import type { VideoRewardsDaily } from './parsers';
-import type { ChannelData, DailyEarning, DailyViews, DisqualifiedVideo, ParsedStudio, ProgramStatus, VideoStat } from './tiktok';
+import type {
+  ChannelData,
+  DailyEarning,
+  DailyViews,
+  DisqualifiedVideo,
+  ParsedStudio,
+  ProgramStatus,
+  VideoInsight,
+  VideoStat,
+} from './tiktok';
 
 const DAY = 86_400_000;
 export const DISQUALIFIED_WINDOW_DAYS = 30;
@@ -143,9 +151,9 @@ export function mergeParsed(prev: ChannelData | undefined, parsed: ParsedStudio,
     // Ảnh bìa và thu nhập theo ngày (chỉ đọc khi bấm vào video) không có trong danh sách → giữ của lần trước
     const next: VideoStat = { ...v, updatedAt: now };
     if (old?.thumbFile) next.thumbFile = old.thumbFile;
-    if (old?.dailyRewards) {
-      next.dailyRewards = old.dailyRewards;
-      next.dailyRewardsAt = old.dailyRewardsAt;
+    if (old?.insight) {
+      next.insight = old.insight;
+      next.insightAt = old.insightAt;
     }
     delete (next as { thumbUrl?: string }).thumbUrl; // link đã ký, hết hạn sau vài giờ
     videoById.set(v.id, next);
@@ -179,28 +187,35 @@ export function videoRpm(v: VideoStat): number | null {
   return round((v.rewards / v.views) * 1000);
 }
 
-/** Đọc thu nhập theo ngày của video sau ngày đăng bấy nhiêu ngày thì coi như đã chốt (7 ngày đầu + TikTok trễ 1–2 ngày) */
-export const VIDEO_REWARDS_FINAL_DAYS = 10;
-/** Chưa chốt: bấm lại vào video sau bấy nhiêu lâu mới đọc lại */
-export const VIDEO_REWARDS_MAX_AGE_MS = 60 * 60_000;
+/** Video đăng chưa quá bấy nhiêu ngày: số theo ngày (7 ngày đầu) còn đổi, TikTok trễ 1–2 ngày */
+export const VIDEO_INSIGHT_YOUNG_DAYS = 10;
+/** Mở lại màn chi tiết video sau bấy nhiêu lâu thì đọc lại: video còn mới / video đã cũ (số theo ngày đã chốt) */
+export const VIDEO_INSIGHT_MAX_AGE_MS = { young: 60 * 60_000, old: 24 * 60 * 60_000 };
 
-/** Số theo ngày đã lưu của video là số cuối cùng (không cần đọc lại nữa) */
-export const videoRewardsFinal = (v: VideoStat) =>
-  v.dailyRewards != null &&
-  v.dailyRewardsAt != null &&
-  v.dailyRewardsAt - v.publishedAt >= VIDEO_REWARDS_FINAL_DAYS * DAY &&
-  v.dailyRewards.every((d) => d.amount != null);
+/** Mở màn chi tiết video có cần đọc số liệu từ TikTok không (chưa có, hoặc đã cũ) */
+export function needsVideoInsight(v: VideoStat, now = Date.now()) {
+  if (!v.insight || v.insightAt == null) return true;
+  const young = now - v.publishedAt < VIDEO_INSIGHT_YOUNG_DAYS * DAY;
+  return now - v.insightAt >= (young ? VIDEO_INSIGHT_MAX_AGE_MS.young : VIDEO_INSIGHT_MAX_AGE_MS.old);
+}
 
-/** Bấm vào video có cần đọc thu nhập theo ngày từ TikTok không (chưa có, hoặc chưa chốt và đã cũ) */
-export const needsVideoRewards = (v: VideoStat, now = Date.now()) =>
-  !v.dailyRewards || (!videoRewardsFinal(v) && now - (v.dailyRewardsAt ?? 0) >= VIDEO_REWARDS_MAX_AGE_MS);
-
-/** Lưu thu nhập theo ngày vừa đọc vào video `videoId` (không có video đó → giữ nguyên) */
-export function setVideoRewards(data: ChannelData, videoId: string, r: VideoRewardsDaily, now = Date.now()): ChannelData {
+/** Lưu số liệu chi tiết vừa đọc vào video `videoId` (không có video đó → giữ nguyên) */
+export function setVideoInsight(data: ChannelData, videoId: string, insight: VideoInsight, now = Date.now()): ChannelData {
   if (!data.videos.some((v) => v.id === videoId)) return data;
+  return { ...data, videos: data.videos.map((v) => (v.id === videoId ? { ...v, insight, insightAt: now } : v)) };
+}
+
+/**
+ * Lượt xem / tim / bình luận nên hiện của video. Tim, bình luận: ưu tiên số của màn chi tiết (video_info) vì danh sách
+ * video (reward_analytics_per_post) có thể trả 0 dù video có tim. Lượt xem: lấy số đọc gần đây hơn.
+ */
+export function videoCounts(v: VideoStat) {
+  const i = v.insight;
+  const insightNewer = (v.insightAt ?? 0) > v.updatedAt;
   return {
-    ...data,
-    videos: data.videos.map((v) => (v.id === videoId ? { ...v, dailyRewards: r.days, dailyRewardsAt: now } : v)),
+    views: i?.plays != null && (insightNewer || v.views == null) ? i.plays : v.views,
+    likes: i?.likes ?? v.likes,
+    comments: i?.comments ?? v.comments,
   };
 }
 

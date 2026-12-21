@@ -1,0 +1,169 @@
+import { rememberInsightParams } from './insight';
+import { MONETIZATION } from './scripts';
+import { forgetStudioCache, resetStudioCacheMemory } from './studioCache';
+import { PAGE_MAX_AGE_MS, refreshDirect, rememberStudioTemplates, studioTemplatesOf, studioUrl } from './studioDirect';
+
+jest.mock('react-native', () => ({
+  NativeModules: { TTDataStore: { studioGet: jest.fn() } },
+  Platform: { OS: 'ios', Version: '17.5' },
+}));
+const mockNative = jest.requireMock('react-native').NativeModules.TTDataStore as { studioGet: jest.Mock };
+
+const BASE = 'https://www.tiktok.com/tiktok/v1/creator/m10n_center';
+const COMMON = 'aid=1988&app_name=tiktok_creator_center&device_id=123&odinId=9&locale=vi-VN';
+const FILTER = '{"video_analytics_display_time_range":1,"video_analytics_programs":["M10N_PROGRAM_UNSPECIFIED",0]}';
+const PAGE_URLS = [
+  `${BASE}/reward_analytics`,
+  `${BASE}/reward_analytics?${COMMON}&msToken=SECRET&X-Bogus=SIG`,
+  `${BASE}/all_programs?${COMMON}&scene=1`,
+  `${BASE}/reward_analytics_per_post?${COMMON}&video_analytics_filter=${FILTER.replace(/[{"]/g, encodeURIComponent)}&page=0`,
+  'https://www.tiktok.com/tiktokstudio/api/web/user?needIsVerified&needProfileBio',
+  'https://www.tiktok.com/tiktokstudio/api/web/user',
+  'https://www.tiktok.com/aweme/v2/data/insight/?aid=1988&locale=vi-VN&type_requests=[]',
+];
+
+const DAY = 86_400_000;
+const NOW = Date.UTC(2026, 11, 21, 5);
+const noWait = () => Promise.resolve();
+const plan = (o: Partial<{ user: boolean; programs: boolean; postsSince: number }> = {}) => ({
+  user: false,
+  programs: false,
+  postsSince: NOW - 45 * DAY,
+  postsFull: true,
+  ...o,
+});
+
+describe('studioTemplatesOf', () => {
+  it('giữ URL nhiều tham số nhất của mỗi API, bỏ token / chữ ký', () => {
+    const t = studioTemplatesOf(PAGE_URLS)!;
+    expect(t.analytics).toEqual([
+      ['aid', '1988'],
+      ['app_name', 'tiktok_creator_center'],
+      ['device_id', '123'],
+      ['odinId', '9'],
+      ['locale', 'vi-VN'],
+    ]);
+    expect(t.user).toEqual([
+      ['needIsVerified', ''],
+      ['needProfileBio', ''],
+    ]);
+    expect(t.posts?.find(([k]) => k === 'video_analytics_filter')?.[1]).toBe(FILTER);
+    expect(JSON.stringify(t)).not.toMatch(/SECRET|SIG/);
+  });
+
+  it('chưa có API doanh thu kèm device_id → null', () => {
+    expect(studioTemplatesOf([`${BASE}/reward_analytics?aid=1988`, 'không phải URL'])).toBeNull();
+  });
+});
+
+describe('studioUrl', () => {
+  it('mã hoá cả [ ] trong bộ lọc (để nguyên thì TikTok trả "Invalid parameters")', () => {
+    const u = studioUrl('/x', [['video_analytics_filter', FILTER]]);
+    expect(u).not.toMatch(/[[\]{}"]/);
+    expect(decodeURIComponent(u.split('=')[1])).toBe(FILTER);
+  });
+});
+
+describe('refreshDirect', () => {
+  const ID = 'acc1';
+  const video = (daysAgo: number) => ({ video_id_str: String(daysAgo), publish_date_unix_time: Math.floor((NOW - daysAgo * DAY) / 1000) });
+  let pages: Record<string, unknown>;
+  const reply = (url: string) => {
+    const path = url.split('?')[0].replace('https://www.tiktok.com', '');
+    const page = /[?&]page=(\d+)/.exec(url)?.[1];
+    const body =
+      path.endsWith('reward_analytics_per_post') ? pages[page ?? '0'] :
+      path.endsWith('reward_analytics') ? { status_code: 0, daily_estimated_income: [] } :
+      path.endsWith('all_programs') ? { status_code: 0 } :
+      path.endsWith('/user') ? { statusCode: 0 } :
+      { status_code: 0, vv_history: [] };
+    return Promise.resolve({ status: 200, body: JSON.stringify(body ?? { status_code: 5 }) });
+  };
+  const calls = () => mockNative.studioGet.mock.calls.map((c) => String(c[0]).split('?')[0].replace(/.*\//, ''));
+
+  beforeEach(async () => {
+    resetStudioCacheMemory();
+    jest.spyOn(console, 'log').mockImplementation(() => {});
+    mockNative.studioGet.mockReset();
+    mockNative.studioGet.mockImplementation(reply);
+    pages = {
+      '0': { status_code: 0, has_more: true, video_analytics_video_list: [video(1), video(2)] },
+      '2': { status_code: 0, has_more: true, video_analytics_video_list: [video(40), video(50)] },
+    };
+    await rememberStudioTemplates(ID, PAGE_URLS, NOW - 3_600_000);
+    await rememberInsightParams(ID, { aid: '1988', device_id: '123', locale: 'vi-VN' });
+  });
+  afterEach(() => {
+    jest.restoreAllMocks();
+    resetStudioCacheMemory();
+  });
+
+  it('chưa mở trang lần nào (không có mẫu URL) → null, không gọi gì', async () => {
+    await forgetStudioCache(ID);
+    expect(await refreshDirect(ID, plan(), true, { now: () => NOW, wait: noWait })).toBeNull();
+    expect(mockNative.studioGet).not.toHaveBeenCalled();
+  });
+
+  it('mở trang đã quá PAGE_MAX_AGE_MS → null (mở trang thật lại)', async () => {
+    await rememberStudioTemplates(ID, PAGE_URLS, NOW - PAGE_MAX_AGE_MS - 1);
+    expect(await refreshDirect(ID, plan(), true, { now: () => NOW, wait: noWait })).toBeNull();
+    expect(mockNative.studioGet).not.toHaveBeenCalled();
+  });
+
+  it('lần này cần API user mà trang chưa gọi → null', async () => {
+    await rememberStudioTemplates(ID, PAGE_URLS.filter((u) => !u.includes('/user')), NOW - 1000);
+    expect(await refreshDirect(ID, plan({ user: true }), true, { now: () => NOW, wait: noWait })).toBeNull();
+  });
+
+  it('đọc doanh thu, lượt xem, video tới mốc postsSince qua native (proxy của kho), Referer là trang Monetization', async () => {
+    const r = await refreshDirect(ID, plan(), true, { now: () => NOW, wait: noWait });
+    expect(r).not.toBeNull();
+    expect(r!.postsDone).toBe(true);
+    expect(calls().sort()).toEqual(['', 'reward_analytics', 'reward_analytics_per_post', 'reward_analytics_per_post'].sort());
+    for (const [url, , ua, referer, requireProxy] of mockNative.studioGet.mock.calls) {
+      expect(String(url)).not.toMatch(/msToken|X-Bogus/);
+      expect(ua).toMatch(/Macintosh/);
+      expect(referer).toBe(MONETIZATION);
+      expect(requireProxy).toBe(true);
+    }
+    const views = mockNative.studioGet.mock.calls.map((c) => String(c[0])).find((u) => u.includes('/data/insight/'))!;
+    expect(JSON.parse(decodeURIComponent(views.split('type_requests=')[1]))).toEqual([{ insigh_type: 'vv_history', days: 31, end_days: 1 }]);
+    expect(r!.responses).toBe(4);
+  });
+
+  it('gọi user / all_programs khi plan cần', async () => {
+    await refreshDirect(ID, plan({ user: true, programs: true }), true, { now: () => NOW, wait: noWait });
+    expect(calls()).toEqual(expect.arrayContaining(['user', 'all_programs']));
+  });
+
+  it('hết video (has_more false) ở trang đầu → không đọc trang 2', async () => {
+    pages['0'] = { status_code: 0, has_more: false, video_analytics_video_list: [video(1)] };
+    const r = await refreshDirect(ID, plan(), true, { now: () => NOW, wait: noWait });
+    expect(r!.postsDone).toBe(true);
+    expect(calls().filter((c) => c === 'reward_analytics_per_post')).toHaveLength(1);
+  });
+
+  it('trang video sau lỗi → vẫn ok nhưng postsDone false', async () => {
+    delete pages['2'];
+    const r = await refreshDirect(ID, plan({ postsSince: NOW - 400 * DAY }), true, { now: () => NOW, wait: noWait });
+    expect(r).not.toBeNull();
+    expect(r!.postsDone).toBe(false);
+  });
+
+  it('TikTok trả lỗi (vd. hết phiên) ở API chính → null để làm mới bằng trang', async () => {
+    mockNative.studioGet.mockImplementation((url: string) =>
+      /reward_analytics\?/.test(url) ? Promise.resolve({ status: 200, body: '{"status_code":8}' }) : reply(url),
+    );
+    expect(await refreshDirect(ID, plan(), true, { now: () => NOW, wait: noWait })).toBeNull();
+  });
+
+  it('native từ chối vì kho chưa gắn proxy → ném lỗi (không thử cách khác)', async () => {
+    mockNative.studioGet.mockRejectedValue(Object.assign(new Error('Kho chưa gắn proxy'), { code: 'proxy' }));
+    await expect(refreshDirect(ID, plan(), true, { now: () => NOW, wait: noWait })).rejects.toThrow(/proxy/);
+  });
+
+  it('lỗi mạng khác → null', async () => {
+    mockNative.studioGet.mockRejectedValue(new Error('timed out'));
+    expect(await refreshDirect(ID, plan(), true, { now: () => NOW, wait: noWait })).toBeNull();
+  });
+});

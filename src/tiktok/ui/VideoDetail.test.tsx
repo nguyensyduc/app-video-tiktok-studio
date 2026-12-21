@@ -19,12 +19,12 @@ const ACC = 'aaaaaaaaaaaa';
 const VID = '7711752435945016598';
 const PUBLISHED = new Date(2026, 10, 24, 10).getTime();
 
-const setup = (extra: Partial<VideoStat> = {}, videoRewardsError: Record<string, string> = {}) => {
+const setup = (extra: Partial<VideoStat> = {}, videoInsightError: Record<string, string> = {}) => {
   const load = jest.fn();
   useTiktok.setState({
-    loadVideoRewards: load,
+    loadVideoInsight: load,
     videoFetch: null,
-    videoRewardsError,
+    videoInsightError,
     state: TiktokStateSchema.parse({
       accounts: [{ id: ACC, status: 'ok' }],
       data: {
@@ -50,26 +50,44 @@ const render = async () => {
 };
 
 describe('VideoDetail', () => {
-  it('chưa có số theo ngày → mở màn là đọc từ TikTok', async () => {
+  it('chưa có số liệu chi tiết → mở màn là đọc từ TikTok', async () => {
     const load = setup();
     const text = await render();
     expect(load).toHaveBeenCalledWith(ACC, VID);
     expect(text).toContain('Video thử');
-    expect(text).toContain('Thu nhập 7 ngày đầu');
+    expect(text).toContain('Chưa có số liệu chi tiết');
   });
 
-  it('số đã chốt → hiện biểu đồ, không gọi mạng', async () => {
+  it('số liệu còn mới → hiện đủ các mục, không gọi mạng', async () => {
     const load = setup({
-      dailyRewards: [
-        { date: '2026-11-24', amount: 0 },
-        { date: '2026-11-25', amount: 0.05 },
-      ],
-      dailyRewardsAt: PUBLISHED + 11 * 86_400_000,
+      insight: {
+        rewards: [
+          { date: '2026-11-24', value: 0 },
+          { date: '2026-11-25', value: 0.05 },
+        ],
+        views: [
+          { date: '2026-11-24', value: 18 },
+          { date: '2026-11-25', value: 1069 },
+        ],
+        likes: 11,
+        saves: 2,
+        finishRate: 0.1065,
+        avgWatchSec: 15.31,
+        traffic: [{ key: 'For You', share: 0.98 }],
+        searchTerms: [{ key: 'bleach', share: 0.45 }],
+        retention: [
+          { sec: 0, rate: 1 },
+          { sec: 3, rate: 0.5 },
+        ],
+      },
+      insightAt: Date.now(),
     });
     const text = await render();
     expect(load).not.toHaveBeenCalled();
-    expect(text).toContain('25/11');
-    expect(text).toMatch(/Cập nhật/);
+    for (const t of ['Thu nhập 7 ngày đầu', 'Lượt xem 7 ngày đầu', '1.069', 'Người xem', '10,7%', '15,3 giây', 'Dành cho bạn', '98%', 'bleach', 'Giữ chân người xem', 'Tải lại']) {
+      expect(text).toContain(t);
+    }
+    expect(text).toMatch(/Lượt tim\n11/);
   });
 
   it('lỗi → hiện lỗi và nút Thử lại', async () => {

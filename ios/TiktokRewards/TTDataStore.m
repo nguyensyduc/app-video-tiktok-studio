@@ -11,6 +11,8 @@
 #import <WebKit/WebKit.h>
 
 static NSString *const kKeychainService = @"TiktokRewards.proxy";
+/// Tham số chung + mẫu URL API của TikTok Studio theo tài khoản (studioCache.ts) – có device_id nên để trong Keychain
+static NSString *const kStudioService = @"TiktokRewards.studio";
 
 @interface TTDataStore : NSObject <RCTBridgeModule>
 /// Kho đã gắn proxy: giữ tham chiếu để WebView mở sau đó (dataStoreForIdentifier cùng UUID) nhận đúng đối tượng
@@ -73,19 +75,29 @@ RCT_EXPORT_MODULE();
 
 - (NSMutableDictionary *)keychainQuery:(NSString *)proxyId
 {
+  return [self keychainQuery:proxyId service:kKeychainService];
+}
+
+- (NSMutableDictionary *)keychainQuery:(NSString *)account service:(NSString *)service
+{
   return [@{
     (__bridge id)kSecClass : (__bridge id)kSecClassGenericPassword,
-    (__bridge id)kSecAttrService : kKeychainService,
-    (__bridge id)kSecAttrAccount : proxyId,
+    (__bridge id)kSecAttrService : service,
+    (__bridge id)kSecAttrAccount : account,
   } mutableCopy];
 }
 
 - (NSString *)readPassword:(NSString *)proxyId
 {
-  if (proxyId.length == 0) {
+  return [self readKeychain:proxyId service:kKeychainService];
+}
+
+- (NSString *)readKeychain:(NSString *)account service:(NSString *)service
+{
+  if (account.length == 0) {
     return nil;
   }
-  NSMutableDictionary *q = [self keychainQuery:proxyId];
+  NSMutableDictionary *q = [self keychainQuery:account service:service];
   q[(__bridge id)kSecReturnData] = @YES;
   q[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitOne;
   CFTypeRef result = NULL;
@@ -120,6 +132,53 @@ RCT_EXPORT_METHOD(setProxyPassword : (NSString *)proxyId password : (NSString *)
   }
 }
 
+/// Mã tài khoản: 12 ký tự hex (TiktokIdSchema)
+static BOOL validAccountId(NSString *accountId)
+{
+  if (![accountId isKindOfClass:[NSString class]] || accountId.length != 12) {
+    return NO;
+  }
+  return [accountId rangeOfCharacterFromSet:[[NSCharacterSet characterSetWithCharactersInString:@"0123456789abcdef"] invertedSet]]
+             .location == NSNotFound;
+}
+
+/// Đọc tham số Studio đã lưu của tài khoản (chuỗi JSON) – null nếu chưa có
+RCT_EXPORT_METHOD(getStudioParams : (NSString *)accountId resolve : (RCTPromiseResolveBlock)resolve reject : (
+                      RCTPromiseRejectBlock)reject)
+{
+  NSString *json = validAccountId(accountId) ? [self readKeychain:accountId service:kStudioService] : nil;
+  resolve(json ?: [NSNull null]);
+}
+
+/// Lưu tham số Studio của tài khoản (chuỗi JSON ≤ 64 KB; rỗng / null → xoá). Chỉ máy này đọc được, không đồng bộ iCloud.
+RCT_EXPORT_METHOD(setStudioParams : (NSString *)accountId json : (NSString *)json resolve : (RCTPromiseResolveBlock)
+                      resolve reject : (RCTPromiseRejectBlock)reject)
+{
+  if (!validAccountId(accountId)) {
+    reject(@"keychain", @"Mã tài khoản không hợp lệ", nil);
+    return;
+  }
+  SecItemDelete((__bridge CFDictionaryRef)[self keychainQuery:accountId service:kStudioService]);
+  if (![json isKindOfClass:[NSString class]] || json.length == 0) {
+    resolve(@YES);
+    return;
+  }
+  NSData *data = [json dataUsingEncoding:NSUTF8StringEncoding];
+  if (data.length > 65536) {
+    reject(@"keychain", @"Dữ liệu quá lớn", nil);
+    return;
+  }
+  NSMutableDictionary *q = [self keychainQuery:accountId service:kStudioService];
+  q[(__bridge id)kSecValueData] = data;
+  q[(__bridge id)kSecAttrAccessible] = (__bridge id)kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly;
+  OSStatus st = SecItemAdd((__bridge CFDictionaryRef)q, NULL);
+  if (st == errSecSuccess) {
+    resolve(@YES);
+  } else {
+    reject(@"keychain", [NSString stringWithFormat:@"Không lưu được vào Keychain (mã %d)", (int)st], nil);
+  }
+}
+
 #pragma mark - Proxy
 
 /// cfg: { type: 'http' | 'socks5', host, port, username?, password?, proxyId? } – thiếu password thì đọc Keychain theo proxyId
@@ -148,6 +207,9 @@ RCT_EXPORT_METHOD(setProxyPassword : (NSString *)proxyId password : (NSString *)
     }
     nw_proxy_config_set_username_and_password(pc, user.UTF8String, pass.length > 0 ? pass.UTF8String : NULL);
   }
+  // Proxy lỗi / không kết nối được → request lỗi luôn, KHÔNG được tự nối thẳng bằng IP thật của máy. Đặt rõ thay vì
+  // dựa vào mặc định của iOS. Áp dụng cho mọi thứ dùng cấu hình này: WebView, gọi thẳng API, ảnh bìa, avatar.
+  nw_proxy_config_set_failover_allowed(pc, false);
   return pc;
 }
 
@@ -283,6 +345,97 @@ RCT_EXPORT_METHOD(hasSession : (NSString *)uuid resolve : (RCTPromiseResolveBloc
   }
 }
 
+/// Đường dẫn API của TikTok Studio được gọi thẳng (studioGet) – chỉ API đọc số liệu, không có chữ ký chống bot
+static NSSet<NSString *> *StudioGetPaths(void)
+{
+  static NSSet<NSString *> *paths;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    paths = [NSSet setWithArray:@[
+      @"/aweme/v2/data/insight", @"/aweme/v2/data/insight/", @"/tiktokstudio/api/web/user",
+      @"/tiktok/v1/creator/m10n_center/reward_analytics", @"/tiktok/v1/creator/m10n_center/reward_analytics_per_post",
+      @"/tiktok/v1/creator/m10n_center/all_programs"
+    ]];
+  });
+  return paths;
+}
+
+/// GET API số liệu của TikTok Studio (chỉ https://www.tiktok.com + đường dẫn trong StudioGetPaths: làm mới và màn chi
+/// tiết video) bằng cookie đăng nhập trong kho `uuid`, đi qua proxy của kho. requireProxy: tài khoản dùng proxy → kho
+/// phải đã gắn proxy, chưa gắn thì từ chối (không gọi bằng IP thật). Header như fetch() của trang Studio trong Safari
+/// (UA của WebView, Referer là trang Studio). Cookie TikTok trả về không ghi lại vào kho. Trả { status, body } (body ≤ 2 MB).
+RCT_EXPORT_METHOD(studioGet : (NSString *)urlString storeId : (NSString *)uuid userAgent : (NSString *)ua referer : (
+                      NSString *)referer requireProxy : (BOOL)requireProxy resolve : (RCTPromiseResolveBlock)
+                      resolve reject : (RCTPromiseRejectBlock)reject)
+{
+  if (@available(iOS 17.0, *)) {
+    NSURL *url = [urlString isKindOfClass:[NSString class]] ? [NSURL URLWithString:urlString] : nil;
+    if (!url || ![url.scheme isEqualToString:@"https"] || ![url.host isEqualToString:@"www.tiktok.com"] ||
+        ![StudioGetPaths() containsObject:url.path]) {
+      reject(@"studio", @"URL không hợp lệ", nil);
+      return;
+    }
+    if (![referer isKindOfClass:[NSString class]] || ![referer hasPrefix:@"https://www.tiktok.com/"]) {
+      reject(@"studio", @"Referer không hợp lệ", nil);
+      return;
+    }
+    WKWebsiteDataStore *store = [self storeFor:uuid];
+    if (!store) {
+      reject(@"studio", @"Mã kho không hợp lệ", nil);
+      return;
+    }
+    NSArray *proxy = self.proxies[uuid];
+    if (requireProxy && proxy.count == 0) {
+      reject(@"proxy", @"Kho chưa gắn proxy – không gọi (tránh lộ IP thật)", nil);
+      return;
+    }
+    [store.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
+      NSURLSessionConfiguration *conf = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+      if (proxy.count > 0) {
+        conf.proxyConfigurations = proxy;
+      }
+      conf.HTTPShouldSetCookies = YES;
+      conf.HTTPCookieAcceptPolicy = NSHTTPCookieAcceptPolicyNever;
+      for (NSHTTPCookie *c in cookies) {
+        if ([c.domain hasSuffix:@"tiktok.com"]) {
+          [conf.HTTPCookieStorage setCookie:c];
+        }
+      }
+      NSURLSession *session = [NSURLSession sessionWithConfiguration:conf];
+      NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url
+                                                         cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                                     timeoutInterval:20];
+      if ([ua isKindOfClass:[NSString class]] && ua.length > 0) {
+        [req setValue:ua forHTTPHeaderField:@"User-Agent"];
+      }
+      NSString *lang = [NSLocale preferredLanguages].firstObject ?: @"en-US";
+      NSString *base = [lang componentsSeparatedByString:@"-"].firstObject ?: lang;
+      [req setValue:@"application/json, text/plain, */*" forHTTPHeaderField:@"Accept"];
+      [req setValue:[base isEqualToString:lang] ? lang : [NSString stringWithFormat:@"%@,%@;q=0.9", lang, base]
+          forHTTPHeaderField:@"Accept-Language"];
+      [req setValue:referer forHTTPHeaderField:@"Referer"];
+      [req setValue:@"empty" forHTTPHeaderField:@"Sec-Fetch-Dest"];
+      [req setValue:@"cors" forHTTPHeaderField:@"Sec-Fetch-Mode"];
+      [req setValue:@"same-origin" forHTTPHeaderField:@"Sec-Fetch-Site"];
+      [[session dataTaskWithRequest:req
+                  completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+                    if (error) {
+                      reject(@"studio", error.localizedDescription, error);
+                      return;
+                    }
+                    NSInteger status =
+                        [response isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+                    NSString *body =
+                        data.length <= 2000000 ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+                    resolve(@{@"status" : @(status), @"body" : body ?: @""});
+                  }] resume];
+      [session finishTasksAndInvalidate];
+    }];
+  } else {
+    reject(@"studio", @"Cần iOS 17 trở lên", nil);
+  }
+}
+
 /// Như fetchJpeg nhưng trả "data:image/jpeg;base64,…" (null nếu lỗi)
 - (void)fetchImage:(NSString *)urlString
            storeId:(NSString *)uuid
@@ -306,11 +459,12 @@ RCT_EXPORT_METHOD(hasSession : (NSString *)uuid resolve : (RCTPromiseResolveBloc
              }];
 }
 
-/// Avatar 96×96 cắt vuông ở giữa (giống nativeImage ở bản desktop)
-RCT_EXPORT_METHOD(fetchAvatar : (NSString *)urlString storeId : (NSString *)uuid userAgent : (NSString *)ua resolve : (
-                      RCTPromiseResolveBlock)resolve reject : (RCTPromiseRejectBlock)reject)
+/// Avatar 96×96 cắt vuông ở giữa (giống nativeImage ở bản desktop). requireProxy: tài khoản dùng proxy → kho chưa gắn
+/// proxy thì không tải (như fetchThumb), không tải bằng IP thật.
+RCT_EXPORT_METHOD(fetchAvatar : (NSString *)urlString storeId : (NSString *)uuid userAgent : (NSString *)ua requireProxy : (
+                      BOOL)requireProxy resolve : (RCTPromiseResolveBlock)resolve reject : (RCTPromiseRejectBlock)reject)
 {
-  [self fetchImage:urlString storeId:uuid userAgent:ua width:96 height:96 quality:0.85 requireProxy:NO resolve:resolve];
+  [self fetchImage:urlString storeId:uuid userAgent:ua width:96 height:96 quality:0.85 requireProxy:requireProxy resolve:resolve];
 }
 
 /// Ảnh bìa video 90×160 (dọc 9:16) cho danh sách video bị loại
@@ -341,15 +495,6 @@ static BOOL validThumbName(NSString *name)
                                                                       options:0
                                                                         error:nil];
   return [re numberOfMatchesInString:name options:0 range:NSMakeRange(0, name.length)] == 1;
-}
-
-static BOOL validAccountId(NSString *accountId)
-{
-  if (![accountId isKindOfClass:[NSString class]]) {
-    return NO;
-  }
-  NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"^[a-f0-9]{12}$" options:0 error:nil];
-  return [re numberOfMatchesInString:accountId options:0 range:NSMakeRange(0, accountId.length)] == 1;
 }
 
 /// Tải ảnh bìa 90×160 qua proxy của kho (như fetchThumb) rồi ghi vào thumbs/<name>. Trả name, null nếu lỗi.
@@ -409,6 +554,20 @@ RCT_EXPORT_METHOD(pruneThumbs : (NSString *)accountId keep : (NSArray *)keep res
     }
   }
   resolve(@YES);
+}
+
+/// Chép chữ vào bộ nhớ tạm (như window.api.copyText của bản desktop). Dùng thay bảng chia sẻ của iOS: bảng chia sẻ tự
+/// tải trang của link (kể cả link nằm trong chữ) để làm ảnh xem trước – bằng IP thật, không qua proxy (đã đo).
+RCT_EXPORT_METHOD(copyText : (NSString *)text resolve : (RCTPromiseResolveBlock)resolve reject : (RCTPromiseRejectBlock)reject)
+{
+  if (![text isKindOfClass:[NSString class]] || text.length == 0 || text.length > 4000) {
+    resolve(@NO);
+    return;
+  }
+  dispatch_async(dispatch_get_main_queue(), ^{
+    [UIPasteboard generalPasteboard].string = text;
+    resolve(@YES);
+  });
 }
 
 /// Xoá toàn bộ cookie/dữ liệu của kho rồi xoá luôn kho. WebView dùng kho phải đã đóng.

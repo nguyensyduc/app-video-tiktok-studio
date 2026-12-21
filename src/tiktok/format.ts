@@ -69,3 +69,21 @@ export function ago(t: number | undefined, now = Date.now()) {
   if (h < 24) return `${h} giờ trước`;
   return dateTime(t);
 }
+
+/** 0.1065 → "10,7%" · 0.98 → "98%" · 0.004 → "0,4%" (một chữ số thập phân, bỏ ",0") */
+export function percent(x: number | null | undefined) {
+  if (x == null || !Number.isFinite(x)) return '—';
+  // + 1e-9: 0.1065 * 1000 = 106.49999… trong dấu phẩy động
+  const r = Math.round(x * 1000 + 1e-9) / 10;
+  return `${String(r).replace('.', ',')}%`;
+}
+
+/** Giây → "15,3 giây" · "4 phút 12 giây" · "5 giờ 24 phút" */
+export function duration(sec: number | null | undefined) {
+  if (sec == null || !Number.isFinite(sec) || sec < 0) return '—';
+  if (sec < 60) return `${String(Math.round(sec * 10) / 10).replace('.', ',')} giây`;
+  const s = Math.round(sec);
+  if (s < 3600) return `${Math.floor(s / 60)} phút${s % 60 ? ` ${s % 60} giây` : ''}`;
+  const m = Math.round(s / 60);
+  return `${Math.floor(m / 60)} giờ${m % 60 ? ` ${m % 60} phút` : ''}`;
+}

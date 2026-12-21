@@ -37,19 +37,22 @@ export function pickAvatar(parsed: Pick<ParsedStudio, 'avatarUri' | 'avatarUrl'>
 /** Mã ảnh = đoạn cuối của đường dẫn: API và trang có thể để cùng ảnh ở thư mục CDN khác nhau */
 export const imageIdOf = (uriOrKey: string) => uriOrKey.split('/').filter(Boolean).pop() ?? '';
 
-type NativeAvatar = { fetchAvatar?: (url: string, storeId: string, userAgent: string) => Promise<string | null> };
+type NativeAvatar = {
+  fetchAvatar?: (url: string, storeId: string, userAgent: string, requireProxy: boolean) => Promise<string | null>;
+};
 const N: NativeAvatar | undefined = NativeModules.TTDataStore;
 
 /**
  * Tải avatar → data URL JPEG 96×96 để lưu cùng tài khoản (giống downloadAvatar ở bản desktop).
  * Link ký có hạn nên không dùng thẳng trong <Image>. Native (TTDataStore.fetchAvatar) đọc được mọi định dạng
- * (WebP, PNG, JPEG) và thu nhỏ, và tải qua proxy của kho `storeId` (nếu có); thiếu module native thì chỉ nhận JPEG nhỏ.
+ * (WebP, PNG, JPEG) và thu nhỏ, và tải qua proxy của kho `storeId`. viaProxy: tài khoản dùng proxy → kho chưa gắn proxy
+ * thì native không tải (không dùng IP thật). Thiếu module native thì chỉ nhận JPEG nhỏ, và chỉ khi không dùng proxy.
  */
 export async function downloadAvatar(url: string, storeId = '', viaProxy = false): Promise<string | undefined> {
   if (!isTiktokCdn(url)) return undefined;
   if (N?.fetchAvatar) {
     try {
-      const data = await N.fetchAvatar(url, storeId, DESKTOP_UA);
+      const data = await N.fetchAvatar(url, storeId, DESKTOP_UA, viaProxy);
       return typeof data === 'string' && data.startsWith('data:image/jpeg;base64,') ? data : undefined;
     } catch {
       return undefined;

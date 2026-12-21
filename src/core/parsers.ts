@@ -1,4 +1,4 @@
-import type { DailyEarning, DailyViews, ParsedStudio, VideoDayReward } from './tiktok';
+import type { DailyEarning, DailyViews, ParsedStudio, VideoInsight, VideoShare } from './tiktok';
 
 /**
  * Đọc số liệu từ các API nội bộ mà trang TikTok Studio (bản web) gọi:
@@ -258,28 +258,128 @@ export function parseStudioResponses(responses: CapturedResponse[], now = Date.n
   return out;
 }
 
-/** Thu nhập theo ngày của một video. days: [] khi TikTok trả lời được nhưng không có số cho video này. */
-export interface VideoRewardsDaily {
-  days: VideoDayReward[];
-  /** Tổng các ngày trong `days` theo TikTok */
-  total?: number;
+/** Loại số liệu xin trong một request insight khi mở màn chi tiết video (tên đúng như trang phân tích video gửi) */
+export const VIDEO_INSIGHT_TYPES = [
+  'video_info',
+  'video_rewards_data',
+  'video_vv_history_7d',
+  'video_per_duration_realtime',
+  'video_total_duration_realtime',
+  'video_finish_rate_realtime',
+  'video_new_followers',
+  'video_traffic_source_percent_realtime',
+  'item_search_terms',
+  'video_retention_rate_realtime',
+] as const;
+
+/** { status, value } của TikTok → số (status ≠ 0: chưa có số) */
+const statusValue = (v: unknown) => (isObj(v) && (v.status == null || v.status === 0) ? num(v.value) : undefined);
+/** Dạng "realtime": { value: { status, value } } */
+const realtime = (v: unknown) => (isObj(v) ? statusValue(v.value) : undefined);
+const fraction = (v: number | undefined) => (v != null && v >= 0 && v <= 1 ? v : undefined);
+const shares = (list: unknown): VideoShare[] | undefined => {
+  if (!Array.isArray(list)) return undefined;
+  const out: VideoShare[] = [];
+  for (const x of arr(list)) {
+    const share = fraction(num(x.value));
+    if (typeof x.key === 'string' && x.key && share != null) out.push({ key: x.key.slice(0, 120), share });
+  }
+  return out.slice(0, 20);
+};
+
+/**
+ * Body insight của màn chi tiết video (VIDEO_INSIGHT_TYPES) → VideoInsight. null: response lỗi (không lưu).
+ * Cấu trúc theo response thật 21/12/2026:
+ *  - video_info.statistics = { play_count, digg_count, comment_count, share_count, collect_count }; video_info.video.duration (ms);
+ *    video_info.create_time (giây). Số tim / bình luận ở đây mới đúng – reward_analytics_per_post trả likes 0 dù video có tim.
+ *  - video_rewards_data = { status, total, list: [{ name: "<giây, 0h UTC>", status, value: { amount, status } }] }
+ *  - video_vv_history_7d = [{ status, value }] – 7 ngày UTC tính từ ngày đăng (không kèm ngày; cùng ngày với thu nhập)
+ *  - video_per_duration_realtime / video_total_duration_realtime / video_finish_rate_realtime = { value: { status, value } }
+ *  - video_new_followers = { status, value }
+ *  - video_traffic_source_percent_realtime = { value: { status, value: [{ key, value (0–1) }] } }
+ *  - item_search_terms = { status, value: [{ key, value (0–1) }] }
+ *  - video_retention_rate_realtime = { value: { status, list: [{ timestamp: "<ms>", value (0–1) }] } }
+ */
+export function parseVideoInsight(body: unknown): VideoInsight | null {
+  if (!isObj(body) || num(body.status_code) !== 0) return null;
+  const out: VideoInsight = {};
+
+  const info = body.video_info;
+  const stats = at(info, 'statistics');
+  if (isObj(stats)) {
+    const counts: [keyof VideoInsight, string][] = [
+      ['plays', 'play_count'],
+      ['likes', 'digg_count'],
+      ['comments', 'comment_count'],
+      ['shares', 'share_count'],
+      ['saves', 'collect_count'],
+    ];
+    for (const [k, src] of counts) {
+      const n = num(stats[src]);
+      if (n != null && n >= 0) (out as Record<string, unknown>)[k] = n;
+    }
+  }
+  const durationMs = num(at(info, 'video', 'duration'));
+  if (durationMs != null && durationMs > 0) out.durationSec = Math.round(durationMs / 100) / 10;
+
+  const r = body.video_rewards_data;
+  if (isObj(r)) {
+    if (r.status !== 0) out.rewards = [];
+    else {
+      const byDate = new Map<string, number | null>();
+      for (const x of arr(r.list)) {
+        const sec = num(x.name);
+        if (sec == null || sec <= 0) continue;
+        const amount = x.status === 0 ? statusValueAmount(x.value) : undefined;
+        byDate.set(utcDateKey(sec * 1000), amount != null && amount >= 0 ? amount : null);
+      }
+      out.rewards = [...byDate].sort(([a], [b]) => (a < b ? -1 : 1)).slice(-31).map(([date, value]) => ({ date, value }));
+    }
+  }
+
+  // Lượt xem theo ngày không kèm ngày: cùng ngày với thu nhập, không có thì đếm từ ngày đăng (UTC)
+  const vv = body.video_vv_history_7d;
+  if (Array.isArray(vv) && vv.length > 0 && vv.length <= 31) {
+    const created = num(at(info, 'create_time'));
+    const dates =
+      out.rewards?.length === vv.length
+        ? out.rewards.map((d) => d.date)
+        : created != null && created > 0
+          ? vv.map((_, i) => utcDateKey((created + i * 86_400) * 1000))
+          : null;
+    if (dates) out.views = vv.map((x, i) => ({ date: dates[i], value: statusValue(x) ?? null }));
+  }
+
+  const avg = realtime(body.video_per_duration_realtime);
+  if (avg != null && avg >= 0) out.avgWatchSec = avg;
+  const total = realtime(body.video_total_duration_realtime);
+  if (total != null && total >= 0) out.totalWatchSec = total;
+  const finish = fraction(realtime(body.video_finish_rate_realtime));
+  if (finish != null) out.finishRate = finish;
+  const followers = statusValue(body.video_new_followers);
+  if (followers != null && followers >= 0) out.newFollowers = followers;
+
+  const traffic = at(body.video_traffic_source_percent_realtime, 'value');
+  if (isObj(traffic) && (traffic.status == null || traffic.status === 0)) {
+    const list = shares(traffic.value);
+    if (list) out.traffic = list.sort((a, b) => b.share - a.share);
+  }
+  const terms = body.item_search_terms;
+  if (isObj(terms) && (terms.status == null || terms.status === 0)) {
+    const list = shares(terms.value);
+    if (list) out.searchTerms = list;
+  }
+  const ret = at(body.video_retention_rate_realtime, 'value');
+  if (isObj(ret) && (ret.status == null || ret.status === 0) && Array.isArray(ret.list)) {
+    const points = arr(ret.list)
+      .map((x) => ({ sec: (num(x.timestamp) ?? -1) / 1000, rate: fraction(num(x.value)) }))
+      .filter((x): x is { sec: number; rate: number } => x.sec >= 0 && x.rate != null)
+      .sort((a, b) => a.sec - b.sec)
+      .slice(0, 600);
+    if (points.length) out.retention = points;
+  }
+  return out;
 }
 
-/** Body của insight video_rewards_data → số theo ngày (cũ → mới). null: response hỏng / lỗi (không lưu). */
-export function parseVideoRewards(body: unknown): VideoRewardsDaily | null {
-  if (!isObj(body) || num(body.status_code) !== 0) return null;
-  const d = body.video_rewards_data;
-  if (!isObj(d)) return null;
-  if (d.status !== 0) return { days: [] };
-  const byDate = new Map<string, number | null>();
-  for (const x of arr(d.list)) {
-    const sec = num(x.name);
-    if (sec == null || sec <= 0) continue;
-    const v = x.value;
-    const amount = x.status === 0 && isObj(v) && (v.status == null || v.status === 0) ? num(v.amount) : undefined;
-    byDate.set(utcDateKey(sec * 1000), amount != null && amount >= 0 ? amount : null);
-  }
-  const days = [...byDate].sort(([a], [b]) => (a < b ? -1 : 1)).slice(-31).map(([date, amount]) => ({ date, amount }));
-  const total = isObj(d.total) && d.total.status === 0 ? num(d.total.amount) : undefined;
-  return total != null ? { days, total } : { days };
-}
+/** value của một ngày thu nhập: { amount, status } */
+const statusValueAmount = (v: unknown) => (isObj(v) && (v.status == null || v.status === 0) ? num(v.amount) : undefined);

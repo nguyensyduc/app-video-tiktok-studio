@@ -3,6 +3,7 @@ import { StyleSheet, View } from 'react-native';
 import WebView, { type WebViewMessageEvent, type WebViewNavigation } from 'react-native-webview';
 import type { WebViewErrorEvent } from 'react-native-webview/lib/WebViewTypes';
 import { parseStudioResponses, type CapturedResponse, type ParsedStudio } from '../core';
+import { insightParamsOf, type InsightParams } from './insight';
 import { refetchAll, type RefetchPlan } from './refetch';
 import { DESKTOP_MODE, DESKTOP_UA, MONETIZATION, captureScript, isLoginUrl, newBridgeEvent, watchScript } from './scripts';
 
@@ -15,6 +16,10 @@ export type RefreshResult =
       avatarUrls: string[];
       /** Danh sách video đã đọc tới mốc postsSince của refetch (hoặc hết video) */
       postsDone: boolean;
+      /** Tham số chung trang đã gửi kèm request – để gọi thẳng insight màn chi tiết video (insight.ts, chỉ giữ trong bộ nhớ) */
+      insightParams: InsightParams | null;
+      /** URL các API trang đã gọi – mẫu để lần sau làm mới bằng cách gọi thẳng (studioDirect.ts, chỉ giữ trong bộ nhớ) */
+      studioUrls: string[];
       ms: number;
       timeline: string;
     }
@@ -124,6 +129,8 @@ export function StudioRefresher({
       responses: responses.current.length,
       avatarUrls: avatarUrls.current,
       postsDone: postsDone.current,
+      insightParams: insightParamsOf(seen.current),
+      studioUrls: [...seen.current],
       ms: ms(),
       timeline: timeline(),
     });

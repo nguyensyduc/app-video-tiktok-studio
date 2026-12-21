@@ -2,11 +2,12 @@
 import {
   computeStats,
   mergeParsed,
-  needsVideoRewards,
+  needsVideoInsight,
   revenueWindow,
-  setVideoRewards,
+  setVideoInsight,
   shiftDate,
-  VIDEO_REWARDS_MAX_AGE_MS,
+  VIDEO_INSIGHT_MAX_AGE_MS,
+  videoCounts,
   videoRpm,
   videosOfMonth,
   windowTotal,
@@ -249,7 +250,7 @@ describe('danh sách video theo tháng', () => {
   });
 });
 
-describe('thu nhập theo ngày của video', () => {
+describe('số liệu chi tiết của video', () => {
   const now = at('2026-12-21T12:00');
   const video = (publishedAt: number, extra: Partial<VideoStat> = {}): VideoStat => ({
     id: '7711752435945016598',
@@ -259,44 +260,38 @@ describe('thu nhập theo ngày của video', () => {
     updatedAt: now,
     ...extra,
   });
-  const days = [
-    { date: '2026-11-24', amount: 0 },
-    { date: '2026-11-25', amount: 0.05 },
-  ];
+  const insight = { rewards: [{ date: '2026-11-25', value: 0.05 }], likes: 11, plays: 1200 };
 
-  it('chưa có số → cần đọc', () => {
-    expect(needsVideoRewards(video(at('2026-11-24T10:00')), now)).toBe(true);
+  it('chưa có → cần đọc', () => {
+    expect(needsVideoInsight(video(at('2026-11-24T10:00')), now)).toBe(true);
   });
 
-  it('đọc sau ngày đăng ≥ 10 ngày, đủ số → đã chốt, không đọc lại', () => {
-    const v = video(at('2026-11-24T10:00'), { dailyRewards: days, dailyRewardsAt: at('2026-12-10T10:00') });
-    expect(needsVideoRewards(v, now)).toBe(false);
+  it('video cũ: đọc lại sau 1 ngày; video mới (< 10 ngày): sau 1 giờ', () => {
+    const old = video(at('2026-11-24T10:00'), { insight, insightAt: now });
+    expect(needsVideoInsight(old, now + VIDEO_INSIGHT_MAX_AGE_MS.young)).toBe(false);
+    expect(needsVideoInsight(old, now + VIDEO_INSIGHT_MAX_AGE_MS.old)).toBe(true);
+    const young = video(at('2026-12-18T10:00'), { insight, insightAt: now });
+    expect(needsVideoInsight(young, now + 60_000)).toBe(false);
+    expect(needsVideoInsight(young, now + VIDEO_INSIGHT_MAX_AGE_MS.young)).toBe(true);
   });
 
-  it('video mới (chưa chốt): đọc lại khi số đã cũ hơn 1 giờ', () => {
-    const v = video(at('2026-12-18T10:00'), { dailyRewards: [{ date: '2026-12-18', amount: 0.01 }], dailyRewardsAt: now });
-    expect(needsVideoRewards(v, now + 60_000)).toBe(false);
-    expect(needsVideoRewards(v, now + VIDEO_REWARDS_MAX_AGE_MS)).toBe(true);
+  it('tim / bình luận lấy từ số liệu chi tiết; lượt xem lấy số đọc gần đây hơn', () => {
+    const v = video(at('2026-11-24T10:00'), { views: 1118, likes: 0, comments: 0, updatedAt: now });
+    expect(videoCounts(v)).toEqual({ views: 1118, likes: 0, comments: 0 });
+    expect(videoCounts({ ...v, insight, insightAt: now + 1 })).toEqual({ views: 1200, likes: 11, comments: 0 });
+    expect(videoCounts({ ...v, insight, insightAt: now - 1 }).views).toBe(1118);
   });
 
-  it('còn ngày chưa có số → chưa chốt dù video đã cũ', () => {
-    const v = video(at('2026-11-24T10:00'), {
-      dailyRewards: [{ date: '2026-11-24', amount: null }],
-      dailyRewardsAt: at('2026-12-10T10:00'),
-    });
-    expect(needsVideoRewards(v, now)).toBe(true);
-  });
-
-  it('setVideoRewards lưu vào đúng video; làm mới sau đó vẫn giữ', () => {
+  it('setVideoInsight lưu vào đúng video; làm mới sau đó vẫn giữ', () => {
     const data: ChannelData = { ...empty, videos: [video(at('2026-11-24T10:00'), { thumbFile: 'aaaaaaaaaaaa/7711752435945016598.jpg' })] };
-    const saved = setVideoRewards(data, '7711752435945016598', { days, total: 0.05 }, now);
-    expect(saved.videos[0]).toMatchObject({ dailyRewards: days, dailyRewardsAt: now });
-    expect(setVideoRewards(data, '1', { days }, now)).toBe(data);
+    const saved = setVideoInsight(data, '7711752435945016598', insight, now);
+    expect(saved.videos[0]).toMatchObject({ insight, insightAt: now });
+    expect(setVideoInsight(data, '1', insight, now)).toBe(data);
     const merged = mergeParsed(
       saved,
       { daily: [], videos: [{ id: '7711752435945016598', title: 'v', publishedAt: at('2026-11-24T10:00'), status: 'eligible', views: 9 }] },
       now + DAY,
     );
-    expect(merged.videos[0]).toMatchObject({ views: 9, dailyRewards: days, dailyRewardsAt: now, thumbFile: 'aaaaaaaaaaaa/7711752435945016598.jpg' });
+    expect(merged.videos[0]).toMatchObject({ views: 9, insight, insightAt: now, thumbFile: 'aaaaaaaaaaaa/7711752435945016598.jpg' });
   });
 });

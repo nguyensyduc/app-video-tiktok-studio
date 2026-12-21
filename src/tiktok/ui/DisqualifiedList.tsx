@@ -1,7 +1,8 @@
 import React from 'react';
-import { FlatList, Image, Linking, Modal, Platform, SafeAreaView, Share, StyleSheet, Text, View } from 'react-native';
+import { Alert, FlatList, Image, Modal, SafeAreaView, StyleSheet, Text, View } from 'react-native';
 import type { DisqualifiedVideo } from '../../core';
 import { dateTime } from '../format';
+import { copyText } from '../native';
 import { Btn, C, ui } from './theme';
 
 /** Danh sách video bị loại 30 ngày (bản desktop: components/tiktok/DisqualifiedList.tsx) */
@@ -56,10 +57,11 @@ export function DisqualifiedList({
                     {v.title || v.id}
                   </Text>
                   {!!v.reason && <Text style={s.reason}>Lý do: {v.reason}</Text>}
+                  {/* Chỉ chép link (như desktop). Không mở bằng Safari / app TikTok, không dùng bảng chia sẻ của iOS:
+                      cả hai đều tải trang bằng IP thật, không qua proxy của tài khoản */}
                   {!!v.url && (
                     <View style={s.actions}>
-                      <Btn label="Mở video" small onPress={() => Linking.openURL(v.url!)} />
-                      <Btn label="Chia sẻ / chép link" small onPress={() => Share.share(Platform.OS === 'ios' ? { url: v.url! } : { message: v.url! })} />
+                      <Btn label="Chép link video" small onPress={() => copyLink(v.url!)} />
                     </View>
                   )}
                 </View>
@@ -70,6 +72,10 @@ export function DisqualifiedList({
       </SafeAreaView>
     </Modal>
   );
+}
+
+async function copyLink(url: string) {
+  Alert.alert((await copyText(url)) ? 'Đã chép link video' : 'Không chép được link');
 }
 
 function Separator() {

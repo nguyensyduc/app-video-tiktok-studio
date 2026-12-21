@@ -12,6 +12,16 @@ type NativeDataStore = {
   remove(uuid: string): Promise<boolean>;
   applyProxy(uuid: string, config: NativeProxyConfig | null): Promise<boolean>;
   setProxyPassword(proxyId: string, password: string): Promise<boolean>;
+  copyText?(text: string): Promise<boolean>;
+  getStudioParams?(accountId: string): Promise<string | null>;
+  setStudioParams?(accountId: string, json: string | null): Promise<boolean>;
+  studioGet?(
+    url: string,
+    uuid: string,
+    userAgent: string,
+    referer: string,
+    requireProxy: boolean,
+  ): Promise<{ status: number; body: string }>;
 };
 
 /** Cấu hình gửi sang native. Thiếu password → native đọc Keychain theo proxyId. */
@@ -80,4 +90,50 @@ export async function removeStore(accountId: string): Promise<void> {
   } catch {
     // Kho không xoá được thì chỉ còn lại dữ liệu trình duyệt, không ảnh hưởng tài khoản khác
   }
+}
+
+/** Tham số Studio đã lưu trong Keychain của tài khoản (chuỗi JSON, studioCache.ts). null: chưa có / bản app cũ. */
+export async function getStudioParams(accountId: string): Promise<string | null> {
+  try {
+    const v = await N?.getStudioParams?.(accountId);
+    return typeof v === 'string' ? v : null;
+  } catch {
+    return null;
+  }
+}
+
+/** Lưu (json) hoặc xoá (null) tham số Studio của tài khoản trong Keychain. Lỗi thì bỏ qua – lần sau mở trang lấy lại. */
+export async function setStudioParams(accountId: string, json: string | null): Promise<void> {
+  try {
+    await N?.setStudioParams?.(accountId, json);
+  } catch {}
+}
+
+/**
+ * Chép chữ (link video) vào bộ nhớ tạm, như nút chép link của bản desktop. KHÔNG dùng Share của React Native cho link:
+ * bảng chia sẻ của iOS tự tải trang của link để làm ảnh xem trước, bằng IP thật (đã đo, kể cả khi link nằm trong chữ).
+ */
+export async function copyText(text: string): Promise<boolean> {
+  try {
+    return (await N?.copyText?.(text)) === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * GET API số liệu của TikTok Studio bằng cookie của tài khoản, qua proxy của kho (native TTDataStore.studioGet –
+ * không dùng fetch của JS: không qua proxy, lộ UA của app). Native chỉ cho các API đọc số liệu trong danh sách của nó
+ * (insight, user, reward_analytics, reward_analytics_per_post, all_programs). requireProxy: tài khoản có proxy → kho
+ * chưa gắn thì native từ chối (mã lỗi "proxy"). Ném lỗi khi native không có hàm này (bản cũ) hoặc lỗi mạng.
+ */
+export async function studioGet(
+  storeId: string,
+  url: string,
+  userAgent: string,
+  referer: string,
+  requireProxy: boolean,
+): Promise<{ status: number; body: string }> {
+  if (!N?.studioGet) throw new Error('Bản app chưa hỗ trợ gọi thẳng');
+  return N.studioGet(url, storeId, userAgent, referer, requireProxy);
 }

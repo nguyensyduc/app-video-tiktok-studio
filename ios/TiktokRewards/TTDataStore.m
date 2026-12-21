@@ -49,7 +49,8 @@ RCT_EXPORT_MODULE();
   if (@available(iOS 17.0, *)) {
     supported = YES;
   }
-  return @{@"supported" : @(supported)};
+  // thumbsPath: thư mục ảnh bìa (đường dẫn tuyệt đối, đổi theo lần cài app) – JS ghép với tên file để hiện ảnh
+  return @{@"supported" : @(supported), @"thumbsPath" : [self thumbsDir].path ?: @""};
 }
 
 - (NSDictionary *)getConstants
@@ -207,22 +208,22 @@ RCT_EXPORT_METHOD(hasSession : (NSString *)uuid resolve : (RCTPromiseResolveBloc
   }];
 }
 
-/// Tải ảnh (link CDN đã ký) → "data:image/jpeg;base64,…" cỡ width×height, phủ kín + cắt phần thừa ở giữa.
+/// Tải ảnh (link CDN đã ký) → JPEG cỡ width×height, phủ kín + cắt phần thừa ở giữa.
 /// Đi qua proxy của kho `uuid` nếu kho có proxy (không lộ IP thật). requireProxy: kho phải có proxy, không có thì
-/// không tải (tài khoản dùng proxy mà proxy chưa gắn được → thà không có ảnh còn hơn tải bằng IP thật). null nếu lỗi.
+/// không tải (tài khoản dùng proxy mà proxy chưa gắn được → thà không có ảnh còn hơn tải bằng IP thật). nil nếu lỗi.
 /// userAgent: UA của WebView (Safari) – mặc định NSURLSession gửi "TiktokRewards/… CFNetwork/…" (lộ tên app).
-- (void)fetchImage:(NSString *)urlString
-           storeId:(NSString *)uuid
-         userAgent:(NSString *)ua
-             width:(CGFloat)width
-            height:(CGFloat)height
-           quality:(CGFloat)quality
-      requireProxy:(BOOL)requireProxy
-           resolve:(RCTPromiseResolveBlock)resolve
+- (void)fetchJpeg:(NSString *)urlString
+          storeId:(NSString *)uuid
+        userAgent:(NSString *)ua
+            width:(CGFloat)width
+           height:(CGFloat)height
+          quality:(CGFloat)quality
+     requireProxy:(BOOL)requireProxy
+             done:(void (^)(NSData *jpeg))done
 {
   NSURL *url = [NSURL URLWithString:urlString];
   if (!url || ![url.scheme isEqualToString:@"https"]) {
-    resolve([NSNull null]);
+    done(nil);
     return;
   }
   NSURLSession *session = [NSURLSession sharedSession];
@@ -237,7 +238,7 @@ RCT_EXPORT_METHOD(hasSession : (NSString *)uuid resolve : (RCTPromiseResolveBloc
     }
   }
   if (requireProxy && !own) {
-    resolve([NSNull null]);
+    done(nil);
     return;
   }
   NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url
@@ -257,7 +258,7 @@ RCT_EXPORT_METHOD(hasSession : (NSString *)uuid resolve : (RCTPromiseResolveBloc
                 UIImage *img =
                     (!error && status == 200 && data.length > 0 && data.length <= 5000000) ? [UIImage imageWithData:data] : nil;
                 if (!img || img.size.width <= 0 || img.size.height <= 0) {
-                  resolve([NSNull null]);
+                  done(nil);
                   return;
                 }
                 CGFloat scale = MAX(width / img.size.width, height / img.size.height);
@@ -275,15 +276,34 @@ RCT_EXPORT_METHOD(hasSession : (NSString *)uuid resolve : (RCTPromiseResolveBloc
                                              [img drawInRect:CGRectMake((width - drawn.width) / 2, (height - drawn.height) / 2,
                                                                         drawn.width, drawn.height)];
                                            }];
-                if (!jpeg) {
-                  resolve([NSNull null]);
-                  return;
-                }
-                resolve([@"data:image/jpeg;base64," stringByAppendingString:[jpeg base64EncodedStringWithOptions:0]]);
+                done(jpeg);
               }] resume];
   if (own) {
     [session finishTasksAndInvalidate];
   }
+}
+
+/// Như fetchJpeg nhưng trả "data:image/jpeg;base64,…" (null nếu lỗi)
+- (void)fetchImage:(NSString *)urlString
+           storeId:(NSString *)uuid
+         userAgent:(NSString *)ua
+             width:(CGFloat)width
+            height:(CGFloat)height
+           quality:(CGFloat)quality
+      requireProxy:(BOOL)requireProxy
+           resolve:(RCTPromiseResolveBlock)resolve
+{
+  [self fetchJpeg:urlString
+          storeId:uuid
+        userAgent:ua
+            width:width
+           height:height
+          quality:quality
+     requireProxy:requireProxy
+             done:^(NSData *jpeg) {
+               resolve(jpeg ? [@"data:image/jpeg;base64," stringByAppendingString:[jpeg base64EncodedStringWithOptions:0]]
+                            : [NSNull null]);
+             }];
 }
 
 /// Avatar 96×96 cắt vuông ở giữa (giống nativeImage ở bản desktop)
@@ -298,6 +318,97 @@ RCT_EXPORT_METHOD(fetchThumb : (NSString *)urlString storeId : (NSString *)uuid 
                       BOOL)requireProxy resolve : (RCTPromiseResolveBlock)resolve reject : (RCTPromiseRejectBlock)reject)
 {
   [self fetchImage:urlString storeId:uuid userAgent:ua width:90 height:160 quality:0.75 requireProxy:requireProxy resolve:resolve];
+}
+
+#pragma mark - Ảnh bìa lưu thành file (danh sách video theo tháng)
+
+/// Application Support/thumbs – không bị iOS dọn như Caches, không sao lưu iCloud
+- (NSURL *)thumbsDir
+{
+  NSURL *base = [[NSFileManager defaultManager] URLsForDirectory:NSApplicationSupportDirectory
+                                                       inDomains:NSUserDomainMask]
+                    .firstObject;
+  return [base URLByAppendingPathComponent:@"thumbs" isDirectory:YES];
+}
+
+/// "<12 hex>/<số>.jpg" – không cho đường dẫn ra ngoài thư mục ảnh
+static BOOL validThumbName(NSString *name)
+{
+  if (![name isKindOfClass:[NSString class]]) {
+    return NO;
+  }
+  NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"^[a-f0-9]{12}/[0-9]{1,25}\\.jpg$"
+                                                                      options:0
+                                                                        error:nil];
+  return [re numberOfMatchesInString:name options:0 range:NSMakeRange(0, name.length)] == 1;
+}
+
+static BOOL validAccountId(NSString *accountId)
+{
+  if (![accountId isKindOfClass:[NSString class]]) {
+    return NO;
+  }
+  NSRegularExpression *re = [NSRegularExpression regularExpressionWithPattern:@"^[a-f0-9]{12}$" options:0 error:nil];
+  return [re numberOfMatchesInString:accountId options:0 range:NSMakeRange(0, accountId.length)] == 1;
+}
+
+/// Tải ảnh bìa 90×160 qua proxy của kho (như fetchThumb) rồi ghi vào thumbs/<name>. Trả name, null nếu lỗi.
+RCT_EXPORT_METHOD(fetchThumbFile : (NSString *)urlString storeId : (NSString *)uuid userAgent : (NSString *)ua requireProxy : (
+                      BOOL)requireProxy name : (NSString *)name resolve : (RCTPromiseResolveBlock)resolve reject : (
+                          RCTPromiseRejectBlock)reject)
+{
+  if (!validThumbName(name)) {
+    resolve([NSNull null]);
+    return;
+  }
+  NSURL *file = [[self thumbsDir] URLByAppendingPathComponent:name];
+  [self fetchJpeg:urlString
+          storeId:uuid
+        userAgent:ua
+            width:90
+           height:160
+          quality:0.75
+     requireProxy:requireProxy
+             done:^(NSData *jpeg) {
+               if (!jpeg) {
+                 resolve([NSNull null]);
+                 return;
+               }
+               NSFileManager *fm = [NSFileManager defaultManager];
+               [fm createDirectoryAtURL:[file URLByDeletingLastPathComponent]
+                   withIntermediateDirectories:YES
+                                    attributes:nil
+                                         error:nil];
+               BOOL ok = [jpeg writeToURL:file options:NSDataWritingAtomic error:nil];
+               if (ok) {
+                 [file setResourceValue:@YES forKey:NSURLIsExcludedFromBackupKey error:nil];
+               }
+               resolve(ok ? name : [NSNull null]);
+             }];
+}
+
+/// Xoá ảnh bìa của tài khoản không còn trong `keep` (tên file "<mã video>.jpg"); keep null → xoá cả thư mục
+RCT_EXPORT_METHOD(pruneThumbs : (NSString *)accountId keep : (NSArray *)keep resolve : (RCTPromiseResolveBlock)
+                      resolve reject : (RCTPromiseRejectBlock)reject)
+{
+  if (!validAccountId(accountId)) {
+    resolve(@NO);
+    return;
+  }
+  NSFileManager *fm = [NSFileManager defaultManager];
+  NSURL *dir = [[self thumbsDir] URLByAppendingPathComponent:accountId isDirectory:YES];
+  if (![keep isKindOfClass:[NSArray class]]) {
+    [fm removeItemAtURL:dir error:nil];
+    resolve(@YES);
+    return;
+  }
+  NSSet *kept = [NSSet setWithArray:keep];
+  for (NSString *f in [fm contentsOfDirectoryAtPath:dir.path error:nil] ?: @[]) {
+    if (![kept containsObject:f]) {
+      [fm removeItemAtURL:[dir URLByAppendingPathComponent:f] error:nil];
+    }
+  }
+  resolve(@YES);
 }
 
 /// Xoá toàn bộ cookie/dữ liệu của kho rồi xoá luôn kho. WebView dùng kho phải đã đóng.

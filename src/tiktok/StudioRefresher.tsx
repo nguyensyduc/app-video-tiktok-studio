@@ -26,6 +26,27 @@ const pathEnds = (url: string, suffix: string) => {
   }
 };
 
+/**
+ * TẠM (bản dev): in TÊN các trường của danh sách video (không in giá trị) để xác nhận trường tim / bình luận /
+ * RPM / khiếu nại cho parsers.ts. Xoá khi đã xác nhận.
+ */
+let perPostLogged = false;
+function logPerPostFields(url: string, body: unknown) {
+  if (perPostLogged || !pathEnds(url, '/m10n_center/reward_analytics_per_post')) return;
+  const list = (body as { video_analytics_video_list?: unknown } | null)?.video_analytics_video_list;
+  const first = Array.isArray(list) ? (list[0] as Record<string, unknown> | undefined) : undefined;
+  if (!first) return;
+  perPostLogged = true;
+  const shape = (o: unknown, depth = 0): unknown =>
+    Array.isArray(o)
+      ? [shape(o[0], depth + 1)]
+      : o && typeof o === 'object' && depth < 3
+        ? Object.fromEntries(Object.entries(o).map(([k, v]) => [k, shape(v, depth + 1)]))
+        : typeof o;
+  const query = (url.split('?')[1] ?? '').split('&').map((p) => p.split('=')[0]);
+  console.log('[tiktok] per_post query:', query.join(','), '\nper_post fields:', JSON.stringify(shape(first), null, 1));
+}
+
 const ok = (r: CapturedResponse, suffix: string) =>
   pathEnds(r.url, suffix) && (r.body as { status_code?: unknown } | null)?.status_code === 0;
 
@@ -153,6 +174,7 @@ export function StudioRefresher({
       maybeCapture();
     } else if (msg.type === 'resp' && typeof msg.url === 'string') {
       responses.current.push({ url: msg.url, body: msg.body });
+      if (__DEV__) logPerPostFields(msg.url, msg.body);
     } else if (msg.type === 'enrich') {
       mark('đọc xong');
       const res = msg.result;

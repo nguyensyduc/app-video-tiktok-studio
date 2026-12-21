@@ -48,7 +48,9 @@ export const watchScript = (ev: string) => `(function () {
 })();
 true;`;
 
-const MAX_POST_PAGES = 10;
+/** 10 video/trang. Đủ cho tháng này + tháng trước với kênh đăng ~4 video/ngày. */
+const MAX_POST_PAGES = 15;
+/** Đọc tới video đăng trước mốc này thì dừng: đầu tháng trước (để xem theo tháng), ít nhất 45 ngày */
 const POSTS_MAX_AGE_DAYS = 45;
 const VIEW_DAYS = 31;
 
@@ -94,7 +96,8 @@ export const captureScript = (ev: string, urls: string[], insightUrl?: string) =
   const posts = (async () => {
     const orig = urls.find((n) => n.includes('/m10n_center/reward_analytics_per_post'));
     if (!orig) return 0;
-    const cutoff = Date.now() - ${POSTS_MAX_AGE_DAYS} * 864e5;
+    const now = new Date();
+    const cutoff = Math.min(Date.now() - ${POSTS_MAX_AGE_DAYS} * 864e5, new Date(now.getFullYear(), now.getMonth() - 1, 1).getTime());
     const pageUrl = (page) => { const u = new URL(orig); u.searchParams.set('page', String(page)); return u.toString(); };
     let loaded = 0;
     // Trang đánh số từ 1 (page=0 và page=1 cùng là 10 video đầu, trang đã tự tải) → bắt đầu từ trang 2

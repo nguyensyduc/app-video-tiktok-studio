@@ -1,9 +1,9 @@
 
-import { computeStats, mergeParsed, revenueWindow, shiftDate, windowTotal, type ChannelData } from './index';
+import { computeStats, mergeParsed, revenueWindow, shiftDate, videoRpm, videosOfMonth, windowTotal, type ChannelData, type VideoStat } from './index';
 
 const at = (s: string) => new Date(s).getTime();
 const DAY = 86_400_000;
-const empty: ChannelData = { daily: [], views: [], disqualified: [] };
+const empty: ChannelData = { daily: [], views: [], disqualified: [], videos: [] };
 
 describe('computeStats', () => {
   const now = at('2026-12-07T12:00');
@@ -177,5 +177,58 @@ describe('mergeParsed', () => {
       const first = mergeParsed(undefined, { daily: [], punished: [v('a', now - DAY)], eligibleIds: [] }, now - DAY);
       expect(mergeParsed(first, { daily: [] }, now).disqualified).toHaveLength(1);
     });
+  });
+});
+
+describe('danh sách video theo tháng', () => {
+  const now = at('2026-12-07T12:00');
+  const pv = (id: string, publishedAt: number, extra: Partial<VideoStat> = {}) => ({
+    id,
+    title: id,
+    publishedAt,
+    status: 'eligible' as const,
+    ...extra,
+  });
+
+  it('gộp qua nhiều lần làm mới: số mới ghi đè, giữ ảnh bìa, video lần này không đọc tới giữ số cũ', () => {
+    const first = mergeParsed(undefined, { daily: [], videos: [pv('1', now - DAY, { views: 10 }), pv('2', now - 40 * DAY, { views: 5 })] }, now - DAY);
+    const withThumb = { ...first, videos: first.videos.map((v) => (v.id === '1' ? { ...v, thumbFile: 'abcdef123456/1.jpg' } : v)) };
+    const r = mergeParsed(withThumb, { daily: [], videos: [{ ...pv('1', now - DAY, { views: 99 }), thumbUrl: 'https://x' }] }, now);
+    expect(r.videos.map((v) => v.id)).toEqual(['1', '2']);
+    expect(r.videos[0]).toEqual({ ...pv('1', now - DAY, { views: 99 }), thumbFile: 'abcdef123456/1.jpg', updatedAt: now });
+    expect(r.videos[1]).toMatchObject({ views: 5, updatedAt: now - DAY });
+  });
+
+  it('bỏ video đăng quá 400 ngày', () => {
+    const r = mergeParsed(undefined, { daily: [], videos: [pv('1', now - 401 * DAY), pv('2', now - 399 * DAY)] }, now);
+    expect(r.videos.map((v) => v.id)).toEqual(['2']);
+  });
+
+  it('lọc theo tháng đăng (giờ máy), mới nhất trước, đúng ranh giới tháng', () => {
+    const data = mergeParsed(
+      undefined,
+      {
+        daily: [],
+        videos: [
+          pv('a', at('2026-11-30T23:59')),
+          pv('b', at('2026-12-01T00:00')),
+          pv('c', at('2026-12-06T10:00')),
+          pv('d', at('2026-10-15T10:00')),
+        ],
+      },
+      now,
+    );
+    expect(videosOfMonth(data, '2026-12').map((v) => v.id)).toEqual(['c', 'b']);
+    expect(videosOfMonth(data, '2026-11').map((v) => v.id)).toEqual(['a']);
+    expect(videosOfMonth(undefined, '2026-12')).toEqual([]);
+  });
+
+  it('RPM: số của Studio, không có thì tự tính theo view đủ điều kiện / lượt xem', () => {
+    const base = { ...pv('1', now), updatedAt: now };
+    expect(videoRpm({ ...base, rpm: 0.4, rewards: 9, views: 1 })).toEqual({ value: 0.4, estimated: false });
+    expect(videoRpm({ ...base, rewards: 2, views: 4000 })).toEqual({ value: 0.5, estimated: true });
+    expect(videoRpm({ ...base, rewards: 2, views: 4000, qualifiedViews: 1000 })).toEqual({ value: 2, estimated: true });
+    expect(videoRpm({ ...base, views: 4000 })).toBeNull();
+    expect(videoRpm({ ...base, rewards: 2, views: 0 })).toBeNull();
   });
 });

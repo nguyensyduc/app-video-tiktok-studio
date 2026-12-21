@@ -67,6 +67,35 @@ export const DisqualifiedVideoSchema = z.object({
 });
 export type DisqualifiedVideo = z.infer<typeof DisqualifiedVideoSchema>;
 
+/** Tên file ảnh bìa trong thư mục ảnh của app: "<mã tài khoản>/<mã video>.jpg" (xem thumbs.ts) */
+export const THUMB_FILE_RE = /^[a-f0-9]{12}\/\d{1,25}\.jpg$/;
+
+/**
+ * Một video trong Creator Rewards (danh sách video của Studio – reward_analytics_per_post). Số liệu là TỔNG từ lúc
+ * đăng tới lần làm mới gần nhất, không phải riêng trong một tháng. Trường không có: Studio không trả.
+ */
+export const VideoStatSchema = z.object({
+  id: z.string().regex(/^\d{1,25}$/),
+  title: z.string().max(500).default(''),
+  publishedAt: z.number(),
+  views: z.number().min(0).optional(),
+  likes: z.number().min(0).optional(),
+  comments: z.number().min(0).optional(),
+  qualifiedViews: z.number().min(0).optional(),
+  /** Thu nhập ước tính của video */
+  rewards: z.number().optional(),
+  /** RPM do Studio trả. Không có → giao diện tự tính rewards ÷ view × 1000 (videoRpm) */
+  rpm: z.number().optional(),
+  status: z.enum(['eligible', 'disqualified', 'appealing', 'unknown']).default('unknown'),
+  /** Lý do / trạng thái dạng chữ nếu Studio có trả */
+  statusText: z.string().max(200).optional(),
+  /** Ảnh bìa đã tải qua proxy của tài khoản, lưu thành file trong máy (THUMB_FILE_RE) */
+  thumbFile: z.string().regex(THUMB_FILE_RE).optional(),
+  /** Lần làm mới gần nhất đọc được video này */
+  updatedAt: z.number(),
+});
+export type VideoStat = z.infer<typeof VideoStatSchema>;
+
 /**
  * Trạng thái chương trình Creator Rewards theo Studio web (/m10n_center/all_programs):
  *  - active:     nằm trong "active_m10n_programs", không bị hạn chế → đang hoạt động
@@ -96,6 +125,8 @@ export const ChannelDataSchema = z.object({
   postsScannedAt: z.number().optional(),
   program: ProgramStatusSchema.optional(),
   disqualified: z.array(DisqualifiedVideoSchema).default([]),
+  /** Mọi video Creator Rewards đã đọc được (mới nhất trước), để xem theo tháng đăng */
+  videos: z.array(VideoStatSchema).max(2000).default([]),
 });
 export type ChannelData = z.infer<typeof ChannelDataSchema>;
 
@@ -155,6 +186,8 @@ export interface ParsedStudio {
   punished?: PunishedVideo[];
   /** Video trong chương trình, không bị loại (để gỡ video đã kháng nghị thành công) */
   eligibleIds?: string[];
+  /** Mọi video Creator Rewards đọc được lần này, kèm link ảnh bìa (đã ký, hết hạn sau vài giờ – không lưu) */
+  videos?: (Omit<VideoStat, 'thumbFile' | 'updatedAt'> & { thumbUrl?: string })[];
   program?: Omit<ProgramStatus, 'checkedAt'>;
   username?: string;
   nickname?: string;

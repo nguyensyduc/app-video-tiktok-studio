@@ -123,6 +123,52 @@ describe('parseStudioResponses', () => {
     expect(r.punished?.map((v) => v.thumbUrl)).toEqual([thumb, undefined]);
   });
 
+  it('danh sách video: giữ mọi video Creator Rewards kèm số liệu, trường không có thì bỏ trống', () => {
+    const thumb = 'https://p16-common-sign.tiktokcdn-eu.com/tos-no1a-p-0037-no/abc~tplv-tiktokx-origin.image?x-signature=x';
+    const r = parseStudioResponses([
+      perPost(0, [
+        { ...video('7714369265872145686', 'A', '2026-12-02', false), views: 2000, est_rewards: usd(1, 500_000_000), video_thumbnail: thumb },
+        video('7714369265872145001', 'B', '2026-11-30', true),
+        video('7714369265872145003', 'Live', '2026-11-19', false, 7),
+      ]),
+    ]);
+    expect(r.videos).toEqual([
+      {
+        id: '7714369265872145686',
+        title: 'A',
+        publishedAt: day('2026-12-02') * 1000,
+        status: 'eligible',
+        views: 2000,
+        rewards: 1.5,
+        thumbUrl: thumb,
+      },
+      { id: '7714369265872145001', title: 'B', publishedAt: day('2026-11-30') * 1000, status: 'disqualified', views: 100, rewards: 0 },
+    ]);
+  });
+
+  it('danh sách video: đọc tim / bình luận / RPM / khiếu nại nếu Studio có trả', () => {
+    const v = video('7714369265872145001', 'B', '2026-11-30', true);
+    const r = parseStudioResponses([
+      perPost(0, [
+        {
+          ...v,
+          like_count: '120',
+          comment_count: 7,
+          qualified_views: 80,
+          video_analytics_programs: [{ ...v.video_analytics_programs[0], rpm: usd(0, 450_000_000), appeal_status: 'pending', punish_reason: 'Nội dung không nguyên bản' }],
+        },
+      ]),
+    ]);
+    expect(r.videos?.[0]).toMatchObject({
+      likes: 120,
+      comments: 7,
+      qualifiedViews: 80,
+      rpm: 0.45,
+      status: 'appealing',
+      statusText: 'Nội dung không nguyên bản',
+    });
+  });
+
   it('không có danh sách video → punished undefined (giữ dữ liệu cũ)', () => {
     expect(parseStudioResponses([rewardAnalytics]).punished).toBeUndefined();
   });

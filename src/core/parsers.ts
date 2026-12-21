@@ -10,6 +10,7 @@ import type { DailyEarning, DailyViews, ParsedStudio } from './tiktok';
  *      video_analytics_video_list[] = { video_id_str, video_name, publish_date_unix_time, views,
  *        video_thumbnail (link ảnh bìa đã ký), est_rewards: { units, nanos },
  *        video_analytics_programs: [{ m10n_program, is_punished }] }
+ *      (tim / bình luận / RPM / trạng thái khiếu nại: chưa xác nhận tên trường – xem firstNum)
  *  - /aweme/v2/data/insight/?type_requests=[{"insigh_type":"vv_history","days":N,"end_days":E}]
  *      vv_history[] = { status, value } – N ngày, phần tử cuối là ngày (hôm nay − E); status ≠ 0: chưa có số
  *  - /tiktokstudio/api/web/user → userBaseInfo.UserProfile.UserBase.{ UniqId, NickName }
@@ -85,9 +86,45 @@ function parseRewardAnalytics(body: Obj, out: ParsedStudio) {
   }
 }
 
+/**
+ * Số đầu tiên đọc được trong các trường `keys` của video hoặc của mục Creator Rewards trong video.
+ * Chưa có response thật nào xác nhận tên trường tim / bình luận / RPM / view đủ điều kiện → thử các tên hay gặp
+ * của API TikTok; không có trường nào thì undefined (giao diện hiện "—").
+ */
+const firstNum = (objs: Obj[], keys: string[], isMoney = false) => {
+  for (const o of objs) {
+    for (const k of keys) {
+      const n = isMoney ? money(o[k]) : num(o[k]);
+      if (n != null && n >= 0) return n;
+    }
+  }
+  return undefined;
+};
+const LIKES = ['likes', 'like_count', 'like_cnt', 'digg_count', 'diggs'];
+const COMMENTS = ['comments', 'comment_count', 'comment_cnt'];
+const QUALIFIED = ['qualified_views', 'qualified_view', 'qualified_vv', 'qualified_play_count'];
+const RPM = ['rpm', 'est_rpm', 'video_rpm', 'qualified_rpm'];
+const REWARDS = ['est_rewards', 'estimated_rewards', 'est_reward'];
+const APPEALING = /^(pending|in_?review|reviewing|processing|submitted|appealing)$/i;
+
+/** Đang khiếu nại: chỉ khi có trường rõ nghĩa (cờ is_appealing hoặc appeal_status dạng chữ "đang xét") */
+const isAppealing = (objs: Obj[]) =>
+  objs.some((o) => o.is_appealing === true || o.in_appeal === true || (typeof o.appeal_status === 'string' && APPEALING.test(o.appeal_status)));
+
+const statusTextOf = (objs: Obj[]) => {
+  for (const o of objs) {
+    for (const k of ['punish_reason', 'punishment_reason', 'ineligible_reason']) {
+      const v = o[k];
+      if (typeof v === 'string' && v.trim()) return v.trim().slice(0, 200);
+    }
+  }
+  return undefined;
+};
+
 function parsePerPost(body: Obj, out: ParsedStudio, seen: Set<string>) {
   out.punished ??= [];
   out.eligibleIds ??= [];
+  out.videos ??= [];
   for (const v of arr(body.video_analytics_video_list)) {
     const id = typeof v.video_id_str === 'string' ? v.video_id_str : '';
     if (!/^\d{1,25}$/.test(id) || seen.has(id)) continue;
@@ -95,19 +132,42 @@ function parsePerPost(body: Obj, out: ParsedStudio, seen: Set<string>) {
     const program = arr(v.video_analytics_programs).find(isCreatorRewards);
     if (!program) continue;
     const publishedSec = num(v.publish_date_unix_time);
-    if (program.is_punished === true) {
+    const title = typeof v.video_name === 'string' ? v.video_name.slice(0, 500) : '';
+    const thumbUrl =
+      typeof v.video_thumbnail === 'string' && /^https:\/\//.test(v.video_thumbnail) && v.video_thumbnail.length <= 2000
+        ? v.video_thumbnail
+        : undefined;
+    const punished = program.is_punished === true;
+    if (punished) {
       out.punished.push({
         id,
-        title: typeof v.video_name === 'string' ? v.video_name.slice(0, 500) : '',
+        title,
         ...(publishedSec != null ? { publishedAt: publishedSec * 1000 } : {}),
         url: `https://www.tiktok.com/video/${id}`,
-        ...(typeof v.video_thumbnail === 'string' && /^https:\/\//.test(v.video_thumbnail) && v.video_thumbnail.length <= 2000
-          ? { thumbUrl: v.video_thumbnail }
-          : {}),
+        ...(thumbUrl ? { thumbUrl } : {}),
       });
     } else {
       out.eligibleIds.push(id);
     }
+    if (publishedSec == null) continue;
+    const both = [program, v];
+    const fields = {
+      views: firstNum([v], ['views', 'view_count', 'play_count']),
+      likes: firstNum([v], LIKES),
+      comments: firstNum([v], COMMENTS),
+      qualifiedViews: firstNum(both, QUALIFIED),
+      rewards: firstNum(both, REWARDS, true),
+      rpm: firstNum(both, RPM, true),
+      statusText: statusTextOf(both),
+      thumbUrl,
+    };
+    out.videos.push({
+      id,
+      title,
+      publishedAt: publishedSec * 1000,
+      status: isAppealing(both) ? 'appealing' : punished ? 'disqualified' : 'eligible',
+      ...(Object.fromEntries(Object.entries(fields).filter(([, x]) => x != null)) as Partial<typeof fields>),
+    });
   }
 }
 

@@ -1,10 +1,14 @@
-import type { ChannelData, DailyEarning, DailyViews, DisqualifiedVideo, ParsedStudio, ProgramStatus } from './tiktok';
+import type { ChannelData, DailyEarning, DailyViews, DisqualifiedVideo, ParsedStudio, ProgramStatus, VideoStat } from './tiktok';
 
 const DAY = 86_400_000;
 export const DISQUALIFIED_WINDOW_DAYS = 30;
 export const VIEWS_WINDOW_DAYS = 30;
 const KEEP_DAILY = 400;
 const KEEP_DISQUALIFIED_DAYS = 90;
+/** Giữ số liệu video đăng trong bấy nhiêu ngày gần nhất */
+export const KEEP_VIDEO_DAYS = 400;
+/** Khớp giới hạn của ChannelDataSchema.videos */
+const MAX_VIDEOS = 2000;
 export const RECENT_DAYS = 5;
 
 const pad = (n: number) => String(n).padStart(2, '0');
@@ -131,6 +135,18 @@ export function mergeParsed(prev: ChannelData | undefined, parsed: ParsedStudio,
   }
   const disqualified = [...dq.values()].filter((v) => v.disqualifiedAt >= keepFrom);
 
+  // Video: số mới ghi đè số cũ, giữ ảnh bìa đã tải. Video lần này không đọc tới (tháng cũ) giữ số lần trước.
+  const videoById = new Map((prev?.videos ?? []).map((v) => [v.id, v]));
+  for (const v of parsed.videos ?? []) {
+    const old = videoById.get(v.id);
+    const next: VideoStat = { ...v, ...(old?.thumbFile ? { thumbFile: old.thumbFile } : {}), updatedAt: now };
+    delete (next as { thumbUrl?: string }).thumbUrl; // link đã ký, hết hạn sau vài giờ
+    videoById.set(v.id, next);
+  }
+  const videoFrom = now - KEEP_VIDEO_DAYS * DAY;
+  const videos = [...videoById.values()].filter((v) => v.publishedAt >= videoFrom).sort((a, b) => b.publishedAt - a.publishedAt)
+    .slice(0, MAX_VIDEOS);
+
   return {
     currency: parsed.currency ?? prev?.currency,
     daily,
@@ -138,7 +154,23 @@ export function mergeParsed(prev: ChannelData | undefined, parsed: ParsedStudio,
     postsScannedAt: prev?.postsScannedAt ?? (scanned ? now : undefined),
     program: parsed.program ? { ...parsed.program, checkedAt: now } : prev?.program,
     disqualified,
+    videos,
   };
+}
+
+/** Video đăng trong tháng `month` ('YYYY-MM', theo giờ máy như MonthPicker), mới nhất trước */
+export const videosOfMonth = (data: ChannelData | undefined, month: string): VideoStat[] =>
+  (data?.videos ?? []).filter((v) => monthKey(v.publishedAt) === month).sort((a, b) => b.publishedAt - a.publishedAt);
+
+/**
+ * RPM của video: số Studio trả nếu có, không thì tự tính = thu nhập ÷ view × 1000 (ưu tiên view đủ điều kiện).
+ * estimated: true khi là số tự tính.
+ */
+export function videoRpm(v: VideoStat): { value: number; estimated: boolean } | null {
+  if (v.rpm != null) return { value: v.rpm, estimated: false };
+  const views = v.qualifiedViews || v.views;
+  if (v.rewards == null || !views) return null;
+  return { value: round((v.rewards / views) * 1000), estimated: true };
 }
 
 /** 'YYYY-MM-DD' ± n ngày */

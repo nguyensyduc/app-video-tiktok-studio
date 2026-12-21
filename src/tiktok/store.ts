@@ -15,7 +15,7 @@ import { avatarKeyOf, downloadAvatar, imageIdOf, pickAvatar } from './avatar';
 import { applyProxy, hasSession, multiAccountSupported, removeStore, setProxyPassword, storeIdOf } from './native';
 import { nativeConfigOf } from './proxy';
 import { planRefetch, type RefetchPlan } from './refetch';
-import { downloadThumb, thumbsToFetch } from './thumbs';
+import { downloadThumb, downloadThumbFile, pruneThumbs, thumbFileOf, thumbsToFetch, videoThumbsToFetch } from './thumbs';
 import type { RefreshResult } from './StudioRefresher';
 
 /**
@@ -37,6 +37,8 @@ const EXPIRED = 'Hết phiên đăng nhập – bấm "Đăng nhập lại"';
 const BUSY_MSG = 'Tài khoản này đang mở Studio hoặc đang làm mới';
 /** Tài khoản đang tải ảnh bìa video bị loại (mỗi tài khoản một lượt) */
 const thumbsRunning = new Set<string>();
+/** Tài khoản đang tải ảnh bìa cho danh sách video theo tháng */
+const videoThumbsRunning = new Set<string>();
 
 /** Mã tài khoản: 12 ký tự hex (TiktokIdSchema). Chỉ là mã nội bộ, không cần ngẫu nhiên mật mã. */
 const newId = () => Array.from({ length: 12 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
@@ -187,6 +189,41 @@ export const useTiktok = create<TiktokStore>((set, get) => {
     } finally {
       thumbsRunning.delete(id);
     }
+  };
+
+  /**
+   * Ảnh bìa cho danh sách video theo tháng: như updateThumbs (lần lượt, nghỉ ngẫu nhiên, qua đúng proxy của tài khoản),
+   * nhưng lưu thành file trong máy thay vì data URL trong state. Chỉ video chưa có ảnh, ưu tiên tháng đang xem.
+   */
+  const updateVideoThumbs = async (id: string, videos: ParsedStudio['videos']) => {
+    if (videoThumbsRunning.has(id)) return;
+    const todo = videoThumbsToFetch(get().state?.data[id]?.videos ?? [], videos, get().month);
+    if (!todo.length) return;
+    videoThumbsRunning.add(id);
+    try {
+      for (const v of todo) {
+        await new Promise((r) => setTimeout(r, 400 + Math.random() * 1100));
+        const acc = account(id);
+        if (!acc) return;
+        const file = await downloadThumbFile(v.thumbUrl, storeIdOf(id), !!acc.proxyId, thumbFileOf(id, v.id));
+        if (!file) continue;
+        update((s) => {
+          const d = s.data[id];
+          if (!d) return s;
+          const list = d.videos.map((x) => (x.id === v.id ? { ...x, thumbFile: file } : x));
+          return { ...s, data: { ...s.data, [id]: { ...d, videos: list } } };
+        });
+      }
+    } finally {
+      videoThumbsRunning.delete(id);
+    }
+  };
+
+  /** Xoá file ảnh bìa của video đã ra khỏi danh sách đã lưu (quá KEEP_VIDEO_DAYS) */
+  const pruneVideoThumbs = (id: string) => {
+    const d = get().state?.data[id];
+    if (!d || videoThumbsRunning.has(id)) return;
+    pruneThumbs(id, d.videos.flatMap((v) => (v.thumbFile ? [v.thumbFile.split('/')[1]] : [])));
   };
 
   /** Avatar đã lưu không phải của kênh này (bản cũ lấy nhầm ảnh trên trang) → xoá, hiện chữ cái đầu */
@@ -376,6 +413,7 @@ export const useTiktok = create<TiktokStore>((set, get) => {
         return { ...s, accounts: s.accounts.filter((a) => a.id !== id), data };
       });
       await removeStore(id);
+      await pruneThumbs(id, null);
     },
 
     openStudio(id) {
@@ -458,6 +496,8 @@ export const useTiktok = create<TiktokStore>((set, get) => {
         if (avatarUrl) updateAvatar(id, avatarUrl);
         else if (r.parsed.avatarUri) clearWrongAvatar(id, r.parsed.avatarUri);
         updateThumbs(id, r.parsed.punished);
+        pruneVideoThumbs(id);
+        updateVideoThumbs(id, r.parsed.videos);
       } else if (r.kind === 'expired') {
         setStatus(id, 'expired', EXPIRED);
       } else {

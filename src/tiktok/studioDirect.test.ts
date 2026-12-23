@@ -1,13 +1,22 @@
 import { rememberInsightParams } from './insight';
 import { MONETIZATION } from './scripts';
 import { forgetStudioCache, resetStudioCacheMemory } from './studioCache';
-import { PAGE_MAX_AGE_MS, refreshDirect, rememberStudioTemplates, studioTemplatesOf, studioUrl } from './studioDirect';
+import {
+  CONTENT_PAGE,
+  PAGE_MAX_AGE_MS,
+  POSTS_LIST_BODY,
+  postsListUrl,
+  refreshDirect,
+  rememberStudioTemplates,
+  studioTemplatesOf,
+  studioUrl,
+} from './studioDirect';
 
 jest.mock('react-native', () => ({
-  NativeModules: { TTDataStore: { studioGet: jest.fn() } },
+  NativeModules: { TTDataStore: { studioGet: jest.fn(), studioPost: jest.fn() } },
   Platform: { OS: 'ios', Version: '17.5' },
 }));
-const mockNative = jest.requireMock('react-native').NativeModules.TTDataStore as { studioGet: jest.Mock };
+const mockNative = jest.requireMock('react-native').NativeModules.TTDataStore as { studioGet: jest.Mock; studioPost: jest.Mock };
 
 const BASE = 'https://www.tiktok.com/tiktok/v1/creator/m10n_center';
 const COMMON = 'aid=1988&app_name=tiktok_creator_center&device_id=123&odinId=9&locale=vi-VN';
@@ -75,7 +84,7 @@ describe('refreshDirect', () => {
       path.endsWith('reward_analytics_per_post') ? pages[page ?? '0'] :
       path.endsWith('reward_analytics') ? { status_code: 0, daily_estimated_income: [] } :
       path.endsWith('all_programs') ? { status_code: 0 } :
-      path.endsWith('/user') ? { statusCode: 0 } :
+      path.endsWith('/user') ? { statusCode: 0, 'tt-csrf-token': 'tok_1' } :
       { status_code: 0, vv_history: [] };
     return Promise.resolve({ status: 200, body: JSON.stringify(body ?? { status_code: 5 }) });
   };
@@ -86,6 +95,8 @@ describe('refreshDirect', () => {
     jest.spyOn(console, 'log').mockImplementation(() => {});
     mockNative.studioGet.mockReset();
     mockNative.studioGet.mockImplementation(reply);
+    mockNative.studioPost.mockReset();
+    mockNative.studioPost.mockResolvedValue({ status: 200, body: JSON.stringify({ status_code: 0, item_list: [], has_more: true }) });
     pages = {
       '0': { status_code: 0, has_more: true, video_analytics_video_list: [video(1), video(2)] },
       '2': { status_code: 0, has_more: true, video_analytics_video_list: [video(40), video(50)] },
@@ -119,7 +130,8 @@ describe('refreshDirect', () => {
     const r = await refreshDirect(ID, plan(), true, { now: () => NOW, wait: noWait });
     expect(r).not.toBeNull();
     expect(r!.postsDone).toBe(true);
-    expect(calls().sort()).toEqual(['', 'reward_analytics', 'reward_analytics_per_post', 'reward_analytics_per_post'].sort());
+    // user: lấy tt-csrf-token cho danh sách bài đăng (lần đầu của lần chạy app)
+    expect(calls().sort()).toEqual(['', 'reward_analytics', 'reward_analytics_per_post', 'reward_analytics_per_post', 'user'].sort());
     for (const [url, , ua, referer, requireProxy] of mockNative.studioGet.mock.calls) {
       expect(String(url)).not.toMatch(/msToken|X-Bogus/);
       expect(ua).toMatch(/Macintosh/);
@@ -128,7 +140,54 @@ describe('refreshDirect', () => {
     }
     const views = mockNative.studioGet.mock.calls.map((c) => String(c[0])).find((u) => u.includes('/data/insight/'))!;
     expect(JSON.parse(decodeURIComponent(views.split('type_requests=')[1]))).toEqual([{ insigh_type: 'vv_history', days: 31, end_days: 1 }]);
-    expect(r!.responses).toBe(4);
+    expect(r!.responses).toBe(6);
+  });
+
+  it('POST danh sách bài đăng qua native (proxy của kho) với tt-csrf-token của API user, token giữ cho lần sau', async () => {
+    mockNative.studioPost.mockResolvedValue({
+      status: 200,
+      body: JSON.stringify({ status_code: 0, item_list: [{ item_id: '777', desc: 'Mới', post_time: Math.floor(NOW / 1000) - 60, play_count: 5 }] }),
+    });
+    const r = await refreshDirect(ID, plan(), true, { now: () => NOW, wait: noWait });
+    expect(mockNative.studioPost).toHaveBeenCalledTimes(1);
+    const [url, body, csrf, storeId, ua, referer, requireProxy] = mockNative.studioPost.mock.calls[0];
+    expect(url).toBe(postsListUrl(studioTemplatesOf(PAGE_URLS)));
+    expect(String(url)).toMatch(/^https:\/\/www\.tiktok\.com\/tiktok\/creator\/manage\/item_list\/v1\/\?.*device_id=123/);
+    expect(String(url)).not.toMatch(/msToken|X-Bogus/);
+    expect(body).toBe(POSTS_LIST_BODY);
+    expect(JSON.parse(body).query.sort_orders).toEqual([{ field_name: 'post_time', order: 2 }]);
+    expect([csrf, storeId, referer, requireProxy]).toEqual(['tok_1', '00000000-0000-4000-8000-acc1', CONTENT_PAGE, true]);
+    expect(ua).toMatch(/Macintosh/);
+    expect(r!.parsed.posts).toEqual([{ id: '777', title: 'Mới', publishedAt: (Math.floor(NOW / 1000) - 60) * 1000, views: 5 }]);
+
+    mockNative.studioGet.mockClear();
+    await refreshDirect(ID, plan(), true, { now: () => NOW, wait: noWait });
+    expect(calls()).not.toContain('user');
+    expect(mockNative.studioPost.mock.calls[1][2]).toBe('tok_1');
+  });
+
+  it('danh sách bài đăng lỗi → vẫn ok (thiếu bài đăng mới), lần sau lấy lại token', async () => {
+    mockNative.studioPost.mockResolvedValue({ status: 200, body: '{"status_code":8}' });
+    const r = await refreshDirect(ID, plan(), true, { now: () => NOW, wait: noWait });
+    expect(r).not.toBeNull();
+    expect(r!.parsed.posts).toBeUndefined();
+    mockNative.studioGet.mockClear();
+    await refreshDirect(ID, plan(), true, { now: () => NOW, wait: noWait });
+    expect(calls()).toContain('user');
+  });
+
+  it('API user (chỉ để lấy token) lỗi → vẫn ok, không POST', async () => {
+    mockNative.studioGet.mockImplementation((url: string) =>
+      url.includes('/user') ? Promise.resolve({ status: 500, body: '' }) : reply(url),
+    );
+    const r = await refreshDirect(ID, plan(), true, { now: () => NOW, wait: noWait });
+    expect(r).not.toBeNull();
+    expect(mockNative.studioPost).not.toHaveBeenCalled();
+  });
+
+  it('POST bị native từ chối vì kho chưa gắn proxy → ném lỗi', async () => {
+    mockNative.studioPost.mockRejectedValue(Object.assign(new Error('Kho chưa gắn proxy'), { code: 'proxy' }));
+    await expect(refreshDirect(ID, plan(), true, { now: () => NOW, wait: noWait })).rejects.toThrow(/proxy/);
   });
 
   it('gọi user / all_programs khi plan cần', async () => {

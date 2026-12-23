@@ -1,4 +1,4 @@
-import { money, parseStudioResponses, parseVideoInsight, utcDateKey } from './parsers';
+import { csrfTokenOf, money, parseStudioResponses, parseVideoInsight, utcDateKey } from './parsers';
 
 /**
  * Fixture theo ĐÚNG cấu trúc các API của TikTok Studio web (ghi lại 07/12/2026), số liệu và tiêu đề là giả.
@@ -215,6 +215,107 @@ describe('parseStudioResponses', () => {
     it('có danh sách nhưng không có Creator Rewards → unknown; không có API → undefined', () => {
       expect(parseStudioResponses([all({ active_m10n_programs: [other] })], now).program).toEqual({ status: 'unknown' });
       expect(parseStudioResponses([rewardAnalytics], now).program).toBeUndefined();
+    });
+  });
+
+  describe('bài đăng mới nhất (/tiktok/creator/manage/item_list/v1/ – tab Bài đăng)', () => {
+    const NOW = Date.UTC(2026, 11, 23, 12);
+    const sec = Math.floor(NOW / 1000);
+    const itemList = (items: unknown[], status = 0) => ({
+      url: `${BASE}/tiktok/creator/manage/item_list/v1/?aid=1988&device_id=1`,
+      body: { status_code: status, has_more: true, cursor: 20, item_list: items },
+    });
+    const item = (id: string, postSec: number, extra: Record<string, unknown> = {}) => ({
+      item_id: id,
+      desc: `Video ${id}`,
+      post_time: String(postSec),
+      cover_url: [`https://p16-sign.tiktokcdn-us.com/${id}.jpeg`],
+      play_count: 120,
+      like_count: '7',
+      comment_count: 2,
+      duration: 62379,
+      visibility: 1,
+      ...extra,
+    });
+
+    it('đọc mã, tiêu đề, ngày đăng (giây → ms), lượt xem / tim / bình luận, ảnh bìa', () => {
+      const p = parseStudioResponses([itemList([item('7716000000000000001', sec - 3600)])], NOW);
+      expect(p.posts).toEqual([
+        {
+          id: '7716000000000000001',
+          title: 'Video 7716000000000000001',
+          publishedAt: (sec - 3600) * 1000,
+          views: 120,
+          likes: 7,
+          comments: 2,
+          thumbUrl: 'https://p16-sign.tiktokcdn-us.com/7716000000000000001.jpeg',
+        },
+      ]);
+      // không lẫn vào danh sách Creator Rewards
+      expect(p.videos).toBeUndefined();
+    });
+
+    it('bỏ bài đang tải lên, hẹn giờ đăng, mã lạ, trùng; async_post rỗng vẫn giữ', () => {
+      const p = parseStudioResponses(
+        [
+          itemList([
+            item('1', sec - 60, { async_post: { project_id: 'x', status: 1 } }),
+            item('2', sec + 3600),
+            item('abc', sec - 60),
+            item('3', sec - 60, { async_post: null }),
+            item('4', sec - 60, { async_post: {} }),
+          ]),
+          itemList([item('3', sec - 60)]),
+        ],
+        NOW,
+      );
+      expect(p.posts?.map((v) => v.id)).toEqual(['3', '4']);
+    });
+
+    it('bỏ video dưới 1 phút (không thuộc Creator Rewards); không có duration thì giữ', () => {
+      const p = parseStudioResponses(
+        [itemList([item('1', sec - 60, { duration: 59_000 }), item('2', sec - 60, { duration: 60_000 }), item('3', sec - 60, { duration: undefined })])],
+        NOW,
+      );
+      expect(p.posts?.map((v) => v.id)).toEqual(['2', '3']);
+    });
+
+    it('response lỗi → posts undefined (giữ dữ liệu cũ); danh sách rỗng → []', () => {
+      expect(parseStudioResponses([itemList([item('1', sec)], 8)], NOW).posts).toBeUndefined();
+      expect(parseStudioResponses([itemList([])], NOW).posts).toEqual([]);
+    });
+
+    it('kiểm tra sớm (video_reward_analytics): mã video lấy từ URL, is_punished của chương trình Creator Rewards', () => {
+      const vra = (id: string, punished: boolean, program = 9) => ({
+        url: `${BASE}/tiktok/v1/creator/m10n_center/video_reward_analytics?aid=1988&video_id=${id}&start_date=1&end_date=2`,
+        body: {
+          status_code: 0,
+          crp_analytics_data: { is_punished: punished, daily_rewards: [], total_rewards: usd(0) },
+          video_analytics_video_info: {
+            publish_date_unix_time: sec - 3600,
+            video_name: 'Mới',
+            video_thumbnail: 'https://p16-common-sign.tiktokcdn-eu.com/x.image',
+            views: 0,
+            video_analytics_programs: [{ is_punished: punished, m10n_program: program, program_name: 'Creator Rewards Programme' }],
+          },
+        },
+      });
+      const p = parseStudioResponses([vra('11', true), vra('12', false), vra('13', true, 7), { ...vra('14', true), body: { status_code: 0 } }], NOW);
+      expect(p.checks).toEqual([
+        { id: '11', punished: true, title: 'Mới', publishedAt: (sec - 3600) * 1000, thumbUrl: 'https://p16-common-sign.tiktokcdn-eu.com/x.image' },
+        { id: '12', punished: false, title: 'Mới', publishedAt: (sec - 3600) * 1000, thumbUrl: 'https://p16-common-sign.tiktokcdn-eu.com/x.image' },
+        // không thuộc Creator Rewards nhưng crp_analytics_data vẫn có cờ
+        { id: '13', punished: true, title: 'Mới', publishedAt: (sec - 3600) * 1000, thumbUrl: 'https://p16-common-sign.tiktokcdn-eu.com/x.image' },
+      ]);
+      // không lẫn với doanh thu kênh (/m10n_center/reward_analytics)
+      expect(p.daily).toEqual([]);
+    });
+
+    it('tt-csrf-token trong body API user', () => {
+      expect(csrfTokenOf({ statusCode: 0, 'tt-csrf-token': 'aB3-_x.y=' })).toBe('aB3-_x.y=');
+      expect(csrfTokenOf({ statusCode: 0 })).toBe('');
+      expect(csrfTokenOf({ 'tt-csrf-token': 'bad token\r\n' })).toBe('');
+      expect(csrfTokenOf(null)).toBe('');
     });
   });
 

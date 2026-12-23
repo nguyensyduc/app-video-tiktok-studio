@@ -46,7 +46,8 @@ export async function downloadThumb(url: string, storeId: string, viaProxy: bool
 /** Mỗi lần làm mới tải tối đa bấy nhiêu ảnh bìa cho danh sách video theo tháng */
 export const MAX_VIDEO_THUMBS_PER_REFRESH = 30;
 
-type ParsedVideo = NonNullable<ParsedStudio['videos']>[number];
+/** Video Creator Rewards hoặc bài đăng mới (item_list) vừa đọc – có link ảnh bìa */
+type ParsedVideo = Pick<NonNullable<ParsedStudio['videos']>[number], 'id' | 'publishedAt' | 'thumbUrl'>;
 
 /** Số ảnh bìa tải cùng lúc – như trình duyệt tải ảnh trong trang (thường 4–6 kết nối mỗi máy chủ) */
 export const THUMB_PARALLEL = 4;

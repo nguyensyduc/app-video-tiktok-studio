@@ -1,4 +1,4 @@
-import type { DailyEarning, DailyViews, ParsedStudio, VideoInsight, VideoShare } from './tiktok';
+import type { DailyEarning, DailyViews, ParsedStudio, PostedVideo, RewardsCheck, VideoInsight, VideoShare } from './tiktok';
 
 /**
  * Đọc số liệu từ các API nội bộ mà trang TikTok Studio (bản web) gọi:
@@ -19,7 +19,21 @@ import type { DailyEarning, DailyViews, ParsedStudio, VideoInsight, VideoShare }
  *    TikTok trả video_rewards_data.status = 2, không có số (đã thử 21/12/2026) → app gọi lại đúng URL của trang.
  *      video_rewards_data = { status, interval, total: { amount, currency_code, status },
  *        list: [{ name: "<giây, 0h UTC>", status, value: { amount, currency_code, status } }] } – 7 ngày đầu sau đăng
- *  - /tiktokstudio/api/web/user → userBaseInfo.UserProfile.UserBase.{ UniqId, NickName }
+ *  - /tiktokstudio/api/web/user → userBaseInfo.UserProfile.UserBase.{ UniqId, NickName }; "tt-csrf-token" (trang đặt
+ *    làm header tt-csrf-token cho mọi request sau – csrfTokenOf)
+ *  - POST /tiktok/creator/manage/item_list/v1/ (tab Bài đăng của Studio), body { cursor, size, query: { sort_orders:
+ *      [{ field_name: "post_time", order: 2 }], conditions: [] } } → item_list[] = { item_id, desc, post_time /
+ *      create_time / schedule_time (giây, chuỗi), duration (ms), cover_url[], play_count, like_count, comment_count,
+ *      share_count, favorite_count (chuỗi số), visibility, status, in_review, is_pinned, async_post (đang tải lên) },
+ *      has_more, cursor, status_code. Không cần chữ ký hay tt-csrf-token (đã thử gọi thẳng 23/12/2026).
+ *      Video có ngay khi đăng; reward_analytics_per_post chỉ có video sau khi TikTok xử lý số Creator Rewards (trễ
+ *      1–2 ngày).
+ *  - /tiktok/v1/creator/m10n_center/video_reward_analytics?video_id=ID&start_date=<giây>&end_date=<giây> (trang thu
+ *      nhập của một video) → crp_analytics_data = { is_punished, daily_rewards[], total_rewards, rpm_metadata },
+ *      video_analytics_video_info = { publish_date_unix_time, video_name, video_thumbnail, views (trễ),
+ *      video_analytics_programs: [{ m10n_program, is_punished }] }. Có ngay cả khi reward_analytics_per_post chưa có
+ *      video (đã thử 23/12/2026: video đăng 1 giờ) → dùng để biết sớm bài đăng mới đã bị loại chưa. Không có mã video
+ *      trong body – lấy từ video_id của URL.
  *
  * TikTok có thể đổi các API này bất cứ lúc nào. Khi đó: bật "Ghi dữ liệu debug", xem file JSON trong
  * userData/tiktok-capture rồi sửa file này + parsers.test.ts.
@@ -133,6 +147,79 @@ function parsePerPost(body: Obj, out: ParsedStudio, seen: Set<string>) {
   }
 }
 
+/** Độ dài tối thiểu của video Creator Rewards */
+const CREATOR_REWARDS_MIN_MS = 60_000;
+
+const firstNum = (o: Obj, ...keys: string[]) => {
+  for (const k of keys) {
+    const n = num(o[k]);
+    if (n != null && n >= 0) return n;
+  }
+  return undefined;
+};
+
+function parseItemList(body: Obj, out: ParsedStudio, seen: Set<string>, now: number) {
+  if (!Array.isArray(body.item_list)) return;
+  out.posts ??= [];
+  for (const v of arr(body.item_list)) {
+    const id = typeof v.item_id === 'string' || typeof v.item_id === 'number' ? String(v.item_id) : '';
+    if (!/^\d{1,25}$/.test(id) || seen.has(id)) continue;
+    const postSec = num(v.post_time);
+    // Đang tải lên (async_post) / hẹn giờ đăng: trang Bài đăng cũng không hiện trong danh sách
+    const uploading = isObj(v.async_post) ? Object.keys(v.async_post).length > 0 : !!v.async_post;
+    if (postSec == null || postSec <= 0 || postSec * 1000 > now || uploading) continue;
+    // Creator Rewards chỉ tính video trên 1 phút → video ngắn hơn không bao giờ có trong danh sách Creator Rewards
+    const durationMs = num(v.duration);
+    if (durationMs != null && durationMs > 0 && durationMs < CREATOR_REWARDS_MIN_MS) continue;
+    seen.add(id);
+    const cover = Array.isArray(v.cover_url) ? v.cover_url[0] : v.cover_url;
+    const thumbUrl = typeof cover === 'string' && /^https:\/\//.test(cover) && cover.length <= 2000 ? cover : undefined;
+    const fields = {
+      views: firstNum(v, 'play_count', 'view_count'),
+      likes: firstNum(v, 'like_count', 'digg_count'),
+      comments: firstNum(v, 'comment_count'),
+      thumbUrl,
+    };
+    out.posts.push({
+      id,
+      title: typeof v.desc === 'string' ? v.desc.slice(0, 500) : '',
+      publishedAt: postSec * 1000,
+      ...(Object.fromEntries(Object.entries(fields).filter(([, x]) => x != null)) as Partial<typeof fields>),
+    } satisfies PostedVideo);
+  }
+}
+
+function parseVideoRewardAnalytics(url: string, body: Obj, out: ParsedStudio) {
+  let id = '';
+  try {
+    id = new URL(url).searchParams.get('video_id') ?? '';
+  } catch {
+    return;
+  }
+  if (!/^\d{1,25}$/.test(id)) return;
+  const info = isObj(body.video_analytics_video_info) ? body.video_analytics_video_info : {};
+  const program = arr(info.video_analytics_programs).find(isCreatorRewards);
+  const crp = isObj(body.crp_analytics_data) ? body.crp_analytics_data : null;
+  // Không thuộc Creator Rewards / không có số → không kết luận gì
+  if (!program && typeof crp?.is_punished !== 'boolean') return;
+  const publishedSec = num(info.publish_date_unix_time);
+  const thumb = info.video_thumbnail;
+  const check: RewardsCheck = {
+    id,
+    punished: program?.is_punished === true || crp?.is_punished === true,
+    ...(typeof info.video_name === 'string' ? { title: info.video_name.slice(0, 500) } : {}),
+    ...(publishedSec != null && publishedSec > 0 ? { publishedAt: publishedSec * 1000 } : {}),
+    ...(typeof thumb === 'string' && /^https:\/\//.test(thumb) && thumb.length <= 2000 ? { thumbUrl: thumb } : {}),
+  };
+  out.checks = [...(out.checks ?? []).filter((c) => c.id !== id), check];
+}
+
+/** tt-csrf-token trong body API user (trang Studio gửi giá trị này làm header tt-csrf-token); '' nếu không có */
+export function csrfTokenOf(userBody: unknown): string {
+  const t = isObj(userBody) ? userBody['tt-csrf-token'] : undefined;
+  return typeof t === 'string' && /^[\w\-=.]{1,200}$/.test(t) ? t : '';
+}
+
 function parseInsight(url: string, body: Obj, out: ParsedStudio, now: number) {
   const values = Array.isArray(body.vv_history) ? body.vv_history : null;
   if (!values?.length) return;
@@ -243,6 +330,7 @@ function parseUser(body: Obj, out: ParsedStudio) {
 export function parseStudioResponses(responses: CapturedResponse[], now = Date.now()): ParsedStudio {
   const out: ParsedStudio = { daily: [] };
   const seen = new Set<string>();
+  const seenPosts = new Set<string>();
 
   for (const { url, body } of responses) {
     if (!isObj(body)) continue;
@@ -254,6 +342,8 @@ export function parseStudioResponses(responses: CapturedResponse[], now = Date.n
     else if (path.endsWith('/data/insight/') || path.endsWith('/data/insight')) parseInsight(url, body, out, now);
     else if (path.endsWith('/tiktokstudio/api/web/user')) parseUser(body, out);
     else if (path.endsWith('/m10n_center/all_programs')) parseAllPrograms(body, out, now);
+    else if (/\/creator\/manage\/item_list\/v1\/?$/.test(path)) parseItemList(body, out, seenPosts, now);
+    else if (path.endsWith('/m10n_center/video_reward_analytics')) parseVideoRewardAnalytics(url, body, out);
   }
   return out;
 }

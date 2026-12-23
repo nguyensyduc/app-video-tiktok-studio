@@ -354,83 +354,171 @@ static NSSet<NSString *> *StudioGetPaths(void)
     paths = [NSSet setWithArray:@[
       @"/aweme/v2/data/insight", @"/aweme/v2/data/insight/", @"/tiktokstudio/api/web/user",
       @"/tiktok/v1/creator/m10n_center/reward_analytics", @"/tiktok/v1/creator/m10n_center/reward_analytics_per_post",
-      @"/tiktok/v1/creator/m10n_center/all_programs"
+      @"/tiktok/v1/creator/m10n_center/all_programs", @"/tiktok/v1/creator/m10n_center/video_reward_analytics"
     ]];
   });
   return paths;
 }
 
+/// Đường dẫn API của TikTok Studio được POST thẳng (studioPost) – chỉ API đọc danh sách bài đăng (tab Bài đăng của
+/// Studio), không phải API thay đổi dữ liệu
+static NSSet<NSString *> *StudioPostPaths(void)
+{
+  static NSSet<NSString *> *paths;
+  static dispatch_once_t once;
+  dispatch_once(&once, ^{
+    // NSURL.path bỏ dấu "/" cuối → giữ cả hai dạng
+    paths = [NSSet setWithArray:@[ @"/tiktok/creator/manage/item_list/v1", @"/tiktok/creator/manage/item_list/v1/" ]];
+  });
+  return paths;
+}
+
+/// Gọi API của TikTok Studio bằng cookie đăng nhập trong kho `uuid`, đi qua proxy của kho (studioGet / studioPost).
+/// requireProxy: tài khoản dùng proxy → kho phải đã gắn proxy, chưa gắn thì từ chối (không gọi bằng IP thật). Header
+/// như fetch() của trang Studio trong Safari (UA của WebView, Referer là trang Studio). Cookie TikTok trả về không ghi
+/// lại vào kho. Trả { status, body } (body ≤ 2 MB).
+- (void)studioRequest:(NSString *)urlString
+               method:(NSString *)method
+                paths:(NSSet<NSString *> *)paths
+                 body:(NSString *)jsonBody
+                 csrf:(NSString *)csrf
+              storeId:(NSString *)uuid
+            userAgent:(NSString *)ua
+              referer:(NSString *)referer
+         requireProxy:(BOOL)requireProxy
+              resolve:(RCTPromiseResolveBlock)resolve
+               reject:(RCTPromiseRejectBlock)reject API_AVAILABLE(ios(17.0))
+{
+  NSURL *url = [urlString isKindOfClass:[NSString class]] ? [NSURL URLWithString:urlString] : nil;
+  if (!url || ![url.scheme isEqualToString:@"https"] || ![url.host isEqualToString:@"www.tiktok.com"] ||
+      ![paths containsObject:url.path]) {
+    reject(@"studio", @"URL không hợp lệ", nil);
+    return;
+  }
+  if (![referer isKindOfClass:[NSString class]] || ![referer hasPrefix:@"https://www.tiktok.com/"]) {
+    reject(@"studio", @"Referer không hợp lệ", nil);
+    return;
+  }
+  BOOL post = [method isEqualToString:@"POST"];
+  if (post && (![jsonBody isKindOfClass:[NSString class]] || jsonBody.length > 8000 || ![jsonBody hasPrefix:@"{"])) {
+    reject(@"studio", @"Body không hợp lệ", nil);
+    return;
+  }
+  NSString *token = [csrf isKindOfClass:[NSString class]] ? csrf : nil;
+  if (token.length > 0 &&
+      (token.length > 200 ||
+       [token rangeOfCharacterFromSet:[[NSCharacterSet
+                                          characterSetWithCharactersInString:
+                                              @"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_=."] invertedSet]]
+               .location != NSNotFound)) {
+    reject(@"studio", @"Token không hợp lệ", nil);
+    return;
+  }
+  WKWebsiteDataStore *store = [self storeFor:uuid];
+  if (!store) {
+    reject(@"studio", @"Mã kho không hợp lệ", nil);
+    return;
+  }
+  NSArray *proxy = self.proxies[uuid];
+  if (requireProxy && proxy.count == 0) {
+    reject(@"proxy", @"Kho chưa gắn proxy – không gọi (tránh lộ IP thật)", nil);
+    return;
+  }
+  [store.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
+    NSURLSessionConfiguration *conf = [NSURLSessionConfiguration ephemeralSessionConfiguration];
+    if (proxy.count > 0) {
+      conf.proxyConfigurations = proxy;
+    }
+    conf.HTTPShouldSetCookies = YES;
+    conf.HTTPCookieAcceptPolicy = NSHTTPCookieAcceptPolicyNever;
+    for (NSHTTPCookie *c in cookies) {
+      if ([c.domain hasSuffix:@"tiktok.com"]) {
+        [conf.HTTPCookieStorage setCookie:c];
+      }
+    }
+    NSURLSession *session = [NSURLSession sessionWithConfiguration:conf];
+    NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url
+                                                       cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
+                                                   timeoutInterval:20];
+    if ([ua isKindOfClass:[NSString class]] && ua.length > 0) {
+      [req setValue:ua forHTTPHeaderField:@"User-Agent"];
+    }
+    NSString *lang = [NSLocale preferredLanguages].firstObject ?: @"en-US";
+    NSString *base = [lang componentsSeparatedByString:@"-"].firstObject ?: lang;
+    [req setValue:@"application/json, text/plain, */*" forHTTPHeaderField:@"Accept"];
+    [req setValue:[base isEqualToString:lang] ? lang : [NSString stringWithFormat:@"%@,%@;q=0.9", lang, base]
+        forHTTPHeaderField:@"Accept-Language"];
+    [req setValue:referer forHTTPHeaderField:@"Referer"];
+    [req setValue:@"empty" forHTTPHeaderField:@"Sec-Fetch-Dest"];
+    [req setValue:@"cors" forHTTPHeaderField:@"Sec-Fetch-Mode"];
+    [req setValue:@"same-origin" forHTTPHeaderField:@"Sec-Fetch-Site"];
+    if (post) {
+      // Như axios của trang Studio: body JSON, Origin của trang, tt-csrf-token lấy từ API user
+      req.HTTPMethod = @"POST";
+      req.HTTPBody = [jsonBody dataUsingEncoding:NSUTF8StringEncoding];
+      [req setValue:@"application/json" forHTTPHeaderField:@"Content-Type"];
+      [req setValue:@"https://www.tiktok.com" forHTTPHeaderField:@"Origin"];
+    }
+    if (token.length > 0) {
+      [req setValue:token forHTTPHeaderField:@"tt-csrf-token"];
+    }
+    [[session dataTaskWithRequest:req
+                completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
+                  if (error) {
+                    reject(@"studio", error.localizedDescription, error);
+                    return;
+                  }
+                  NSInteger status =
+                      [response isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)response).statusCode : 0;
+                  NSString *body =
+                      data.length <= 2000000 ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
+                  resolve(@{@"status" : @(status), @"body" : body ?: @""});
+                }] resume];
+    [session finishTasksAndInvalidate];
+  }];
+}
+
 /// GET API số liệu của TikTok Studio (chỉ https://www.tiktok.com + đường dẫn trong StudioGetPaths: làm mới và màn chi
-/// tiết video) bằng cookie đăng nhập trong kho `uuid`, đi qua proxy của kho. requireProxy: tài khoản dùng proxy → kho
-/// phải đã gắn proxy, chưa gắn thì từ chối (không gọi bằng IP thật). Header như fetch() của trang Studio trong Safari
-/// (UA của WebView, Referer là trang Studio). Cookie TikTok trả về không ghi lại vào kho. Trả { status, body } (body ≤ 2 MB).
+/// tiết video) – xem studioRequest
 RCT_EXPORT_METHOD(studioGet : (NSString *)urlString storeId : (NSString *)uuid userAgent : (NSString *)ua referer : (
                       NSString *)referer requireProxy : (BOOL)requireProxy resolve : (RCTPromiseResolveBlock)
                       resolve reject : (RCTPromiseRejectBlock)reject)
 {
   if (@available(iOS 17.0, *)) {
-    NSURL *url = [urlString isKindOfClass:[NSString class]] ? [NSURL URLWithString:urlString] : nil;
-    if (!url || ![url.scheme isEqualToString:@"https"] || ![url.host isEqualToString:@"www.tiktok.com"] ||
-        ![StudioGetPaths() containsObject:url.path]) {
-      reject(@"studio", @"URL không hợp lệ", nil);
-      return;
-    }
-    if (![referer isKindOfClass:[NSString class]] || ![referer hasPrefix:@"https://www.tiktok.com/"]) {
-      reject(@"studio", @"Referer không hợp lệ", nil);
-      return;
-    }
-    WKWebsiteDataStore *store = [self storeFor:uuid];
-    if (!store) {
-      reject(@"studio", @"Mã kho không hợp lệ", nil);
-      return;
-    }
-    NSArray *proxy = self.proxies[uuid];
-    if (requireProxy && proxy.count == 0) {
-      reject(@"proxy", @"Kho chưa gắn proxy – không gọi (tránh lộ IP thật)", nil);
-      return;
-    }
-    [store.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
-      NSURLSessionConfiguration *conf = [NSURLSessionConfiguration ephemeralSessionConfiguration];
-      if (proxy.count > 0) {
-        conf.proxyConfigurations = proxy;
-      }
-      conf.HTTPShouldSetCookies = YES;
-      conf.HTTPCookieAcceptPolicy = NSHTTPCookieAcceptPolicyNever;
-      for (NSHTTPCookie *c in cookies) {
-        if ([c.domain hasSuffix:@"tiktok.com"]) {
-          [conf.HTTPCookieStorage setCookie:c];
-        }
-      }
-      NSURLSession *session = [NSURLSession sessionWithConfiguration:conf];
-      NSMutableURLRequest *req = [NSMutableURLRequest requestWithURL:url
-                                                         cachePolicy:NSURLRequestReloadIgnoringLocalCacheData
-                                                     timeoutInterval:20];
-      if ([ua isKindOfClass:[NSString class]] && ua.length > 0) {
-        [req setValue:ua forHTTPHeaderField:@"User-Agent"];
-      }
-      NSString *lang = [NSLocale preferredLanguages].firstObject ?: @"en-US";
-      NSString *base = [lang componentsSeparatedByString:@"-"].firstObject ?: lang;
-      [req setValue:@"application/json, text/plain, */*" forHTTPHeaderField:@"Accept"];
-      [req setValue:[base isEqualToString:lang] ? lang : [NSString stringWithFormat:@"%@,%@;q=0.9", lang, base]
-          forHTTPHeaderField:@"Accept-Language"];
-      [req setValue:referer forHTTPHeaderField:@"Referer"];
-      [req setValue:@"empty" forHTTPHeaderField:@"Sec-Fetch-Dest"];
-      [req setValue:@"cors" forHTTPHeaderField:@"Sec-Fetch-Mode"];
-      [req setValue:@"same-origin" forHTTPHeaderField:@"Sec-Fetch-Site"];
-      [[session dataTaskWithRequest:req
-                  completionHandler:^(NSData *data, NSURLResponse *response, NSError *error) {
-                    if (error) {
-                      reject(@"studio", error.localizedDescription, error);
-                      return;
-                    }
-                    NSInteger status =
-                        [response isKindOfClass:[NSHTTPURLResponse class]] ? ((NSHTTPURLResponse *)response).statusCode : 0;
-                    NSString *body =
-                        data.length <= 2000000 ? [[NSString alloc] initWithData:data encoding:NSUTF8StringEncoding] : nil;
-                    resolve(@{@"status" : @(status), @"body" : body ?: @""});
-                  }] resume];
-      [session finishTasksAndInvalidate];
-    }];
+    [self studioRequest:urlString
+                 method:@"GET"
+                  paths:StudioGetPaths()
+                   body:nil
+                   csrf:nil
+                storeId:uuid
+              userAgent:ua
+                referer:referer
+           requireProxy:requireProxy
+                resolve:resolve
+                 reject:reject];
+  } else {
+    reject(@"studio", @"Cần iOS 17 trở lên", nil);
+  }
+}
+
+/// POST body JSON tới API đọc của TikTok Studio (chỉ đường dẫn trong StudioPostPaths: danh sách bài đăng), kèm header
+/// tt-csrf-token như trang (csrf rỗng: không gửi) – xem studioRequest
+RCT_EXPORT_METHOD(studioPost : (NSString *)urlString body : (NSString *)jsonBody csrf : (NSString *)csrf storeId : (
+                      NSString *)uuid userAgent : (NSString *)ua referer : (NSString *)referer requireProxy : (BOOL)
+                      requireProxy resolve : (RCTPromiseResolveBlock)resolve reject : (RCTPromiseRejectBlock)reject)
+{
+  if (@available(iOS 17.0, *)) {
+    [self studioRequest:urlString
+                 method:@"POST"
+                  paths:StudioPostPaths()
+                   body:jsonBody
+                   csrf:csrf
+                storeId:uuid
+              userAgent:ua
+                referer:referer
+           requireProxy:requireProxy
+                resolve:resolve
+                 reject:reject];
   } else {
     reject(@"studio", @"Cần iOS 17 trở lên", nil);
   }

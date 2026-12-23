@@ -100,8 +100,16 @@ export const VIEW_DAYS = 31;
  * locale/aid lấy từ chính request của trang. insightUrl: URL lượt xem trang đã gọi (nếu có) – dùng làm mẫu.
  * postsSince (ms): đọc danh sách video tới video đăng trước mốc này thì dừng (refetch.ts). Báo postsDone: đã tới
  * mốc hoặc hết video (không phải dừng vì lỗi / đủ số trang tối đa).
+ * latest: POST danh sách bài đăng mới nhất (tab Bài đăng – video mới chỉ vào reward_analytics_per_post sau 1–2 ngày),
+ * kèm header tt-csrf-token như trang, token đọc từ API user (userUrl, URL trang đã gọi). null: không gọi.
  */
-export const captureScript = (ev: string, urls: string[], insightUrl: string | undefined, postsSince: number) => `(async () => {
+export const captureScript = (
+  ev: string,
+  urls: string[],
+  insightUrl: string | undefined,
+  postsSince: number,
+  latest: { url: string; body: string; userUrl: string | undefined } | null = null,
+) => `(async () => {
   ${POST(ev)}
   // Gửi nguyên chuỗi JSON (không parse + stringify lại trong trang: body có thể tới vài MB)
   const send = (url, text) => {
@@ -109,6 +117,9 @@ export const captureScript = (ev: string, urls: string[], insightUrl: string | u
   };
   const sleep = (a, b) => new Promise((r) => setTimeout(r, a + Math.random() * (b - a)));
   const getText = async (url) => { const t = await (await fetch(url, { credentials: 'include' })).text(); send(url, t); return t; };
+  // Mỗi URL gọi một lần trong lần đọc này (API user: vừa gọi lại ở bước 1, vừa lấy token ở bước 4)
+  const once = new Map();
+  const getTextOnce = (url) => { if (!once.has(url)) once.set(url, getText(url)); return once.get(url); };
   const getJson = async (url) => JSON.parse(await getText(url));
   const urls = ${JSON.stringify(urls)};
   const insightUrl = ${JSON.stringify(insightUrl ?? null)};
@@ -122,7 +133,7 @@ export const captureScript = (ev: string, urls: string[], insightUrl: string | u
 
   // 1. Gọi lại các API trang đã gọi – lệch nhau ngẫu nhiên thay vì cùng một lúc
   let delay = 0;
-  const again = Promise.all(urls.map((u) => { delay += 120 + Math.random() * 380; const d = delay; return sleep(d, d).then(() => getText(u)).catch(() => null); }));
+  const again = Promise.all(urls.map((u) => { delay += 120 + Math.random() * 380; const d = delay; return sleep(d, d).then(() => getTextOnce(u)).catch(() => null); }));
 
   // 2. Lượt xem đủ ${VIEW_DAYS} ngày (trang chỉ tải 16 ngày)
   const insight = (async () => {
@@ -154,6 +165,23 @@ export const captureScript = (ev: string, urls: string[], insightUrl: string | u
     return { loaded, done: false };
   })().catch(() => ({ loaded: 0, done: false }));
 
+  // 4. Bài đăng mới nhất (như tab Bài đăng của Studio): POST body JSON, header tt-csrf-token lấy từ API user
+  const latest = ${JSON.stringify(latest)};
+  const latestPosts = (async () => {
+    if (!latest) return { ok: false, info: 'không gọi' };
+    await sleep(500, 1400);
+    let csrf = '';
+    if (latest.userUrl) {
+      try { const u = JSON.parse(await getTextOnce(latest.userUrl)); if (u && typeof u['tt-csrf-token'] === 'string') csrf = u['tt-csrf-token']; } catch (e) {}
+    }
+    const headers = { 'Content-Type': 'application/json' };
+    if (csrf) headers['tt-csrf-token'] = csrf;
+    const r = await fetch(latest.url, { method: 'POST', credentials: 'include', headers, body: latest.body });
+    const t = await r.text();
+    send(latest.url, t);
+    return { ok: /"item_list"\\s*:\\s*\\[/.test(t), info: 'HTTP ' + r.status + ', token ' + (csrf ? 'có' : 'không') + ', ' + t.slice(0, 300) };
+  })().catch((e) => ({ ok: false, info: String(e).slice(0, 200) }));
+
   // Mọi link avatar trên trang (src, srcset). App chọn link khớp mã avatar của chính kênh (API user) – trang có thể
   // có avatar người khác (thông báo, bình luận…).
   const avatars = [];
@@ -164,8 +192,8 @@ export const captureScript = (ev: string, urls: string[], insightUrl: string | u
     }
   }
   const avatar = avatars[0] || null;
-  const [okInsight, postsRes] = await Promise.all([insight, posts, again]);
-  post(JSON.stringify({ type: 'enrich', result: { okInsight, postPages: postsRes.loaded, postsDone: postsRes.done, avatar, avatars } }));
+  const [okInsight, postsRes, , latestRes] = await Promise.all([insight, posts, again, latestPosts]);
+  post(JSON.stringify({ type: 'enrich', result: { okInsight, postPages: postsRes.loaded, postsDone: postsRes.done, okLatest: latestRes.ok, latestInfo: latestRes.info, avatar, avatars } }));
 })();
 true;`;
 

@@ -9,6 +9,50 @@ describe('script chèn vào trang TikTok Studio', () => {
     expect(parses(watchScript('evtest1234'))).not.toThrow();
     expect(parses(insightWatchScript('evtest1234', '7711752435945016598', ['video_info']))).not.toThrow();
     expect(parses(captureScript('evtest1234', ['https://www.tiktok.com/a?b=1'], undefined, 0))).not.toThrow();
+    const latest = { url: 'https://www.tiktok.com/tiktok/creator/manage/item_list/v1/?aid=1988', body: '{"cursor":0}', userUrl: undefined };
+    expect(parses(captureScript('evtest1234', ['https://www.tiktok.com/a?b=1'], undefined, 0, latest))).not.toThrow();
+  });
+
+  it('captureScript: POST danh sách bài đăng với tt-csrf-token của API user, API user chỉ gọi một lần', async () => {
+    const posted: string[] = [];
+    const calls: { url: string; init?: { method?: string; headers?: Record<string, string>; body?: string } }[] = [];
+    const USER = 'https://www.tiktok.com/tiktokstudio/api/web/user?aid=1988';
+    const LIST = 'https://www.tiktok.com/tiktok/creator/manage/item_list/v1/?aid=1988&device_id=1';
+    const env = {
+      document: { dispatchEvent: (e: { detail: string }) => posted.push(e.detail), querySelectorAll: () => [], documentElement: { lang: 'vi' } },
+      window: {
+        CustomEvent: function (_: string, o: { detail: string }) {
+          return { detail: o.detail };
+        },
+      },
+      location: { origin: 'https://www.tiktok.com' },
+      URL,
+      fetch: (url: string, init?: (typeof calls)[number]['init']) => {
+        calls.push({ url, init });
+        const body = url.startsWith(USER)
+          ? '{"statusCode":0,"tt-csrf-token":"tok_9"}'
+          : url.startsWith(LIST)
+            ? '{"status_code":0,"item_list":[]}'
+            : '{"status_code":0}';
+        return Promise.resolve({ text: () => Promise.resolve(body) });
+      },
+      setTimeout: (fn: () => void) => fn(),
+    };
+    const latest = { url: LIST, body: '{"cursor":0,"size":20}', userUrl: USER };
+    await new Function(...Object.keys(env), `return ${captureScript('evtest1234', [USER], undefined, 0, latest).replace(/\btrue;\s*$/, '')}`)(
+      ...Object.values(env),
+    );
+    expect(calls.filter((c) => c.url === USER)).toHaveLength(1);
+    const list = calls.find((c) => c.url === LIST)!;
+    expect(list.init).toEqual({
+      method: 'POST',
+      credentials: 'include',
+      headers: { 'Content-Type': 'application/json', 'tt-csrf-token': 'tok_9' },
+      body: latest.body,
+    });
+    const msgs = posted.map((p) => JSON.parse(p));
+    expect(msgs.some((m) => m.type === 'resp' && m.url === LIST)).toBe(true);
+    expect(msgs.find((m) => m.type === 'enrich').result.okLatest).toBe(true);
   });
 
   it('insightWatchScript gọi lại request insight của video này (xin đủ loại), một lần', async () => {

@@ -6,6 +6,7 @@ import { parseStudioResponses, type CapturedResponse, type ParsedStudio } from '
 import { insightParamsOf, type InsightParams } from './insight';
 import { refetchAll, type RefetchPlan } from './refetch';
 import { DESKTOP_MODE, DESKTOP_UA, MONETIZATION, captureScript, isLoginUrl, newBridgeEvent, watchScript } from './scripts';
+import { POSTS_LIST_BODY, postsListUrl, studioTemplatesOf } from './studioDirect';
 
 /** timeline: mốc thời gian từng bước, vd. "trang 0.4s · doanh thu 3.1s · …" – để biết đang chậm ở đâu */
 export type RefreshResult =
@@ -104,14 +105,19 @@ export function StudioRefresher({
     onStep?.('Đang đọc doanh thu, lượt xem và danh sách video…');
     const latest = new Map<string, string>();
     let insightUrl: string | undefined;
+    let userUrl: string | undefined;
     for (const u of seen.current) {
       const path = new URL(u).pathname;
+      if (path.endsWith('/tiktokstudio/api/web/user')) userUrl = u;
       if (/\/data\/insight\/?$/.test(path)) insightUrl = u;
       else if (!refetch.user && path.endsWith('/tiktokstudio/api/web/user')) continue;
       else if (!refetch.programs && path.endsWith('/m10n_center/all_programs')) continue;
       else latest.set(path, u);
     }
-    web.current?.injectJavaScript(captureScript(ev, [...latest.values()], insightUrl, refetch.postsSince));
+    // Bài đăng mới nhất: tham số chung như API doanh thu của trang (studioDirect.ts postsListUrl)
+    const listUrl = postsListUrl(studioTemplatesOf(seen.current));
+    const posts = listUrl ? { url: listUrl, body: POSTS_LIST_BODY, userUrl } : null;
+    web.current?.injectJavaScript(captureScript(ev, [...latest.values()], insightUrl, refetch.postsSince, posts));
     // Phòng khi script lỗi và không gửi 'enrich' về (tối đa 9 trang video lần lượt, mỗi trang ~1–2s)
     later(() => complete(), CAPTURE_TIMEOUT_MS);
   };
@@ -175,6 +181,8 @@ export function StudioRefresher({
     } else if (msg.type === 'enrich') {
       mark('đọc xong');
       const res = msg.result;
+      const l = res as { okLatest?: unknown; latestInfo?: unknown } | undefined;
+      if (__DEV__ && l?.okLatest !== true) console.log(`[StudioRefresher] bài đăng mới không đọc được: ${String(l?.latestInfo ?? '')}`);
       postsDone.current = res?.postsDone === true;
       const many = res?.avatars;
       const list: unknown[] = Array.isArray(many) ? many : [res?.avatar];

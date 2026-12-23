@@ -66,16 +66,27 @@ export async function updateStudioCache(accountId: string, fn: (c: StudioCache) 
   return persist(accountId, next);
 }
 
+/**
+ * tt-csrf-token của phiên (body API user – trang Studio gửi làm header), để POST danh sách bài đăng khi gọi thẳng.
+ * CHỈ giữ trong bộ nhớ của lần chạy app này, không lưu Keychain. '' : API user không trả token.
+ */
+const csrfTokens = new Map<string, string>();
+export const csrfTokenFor = (accountId: string) => csrfTokens.get(accountId);
+export const setCsrfToken = (accountId: string, token: string | null) =>
+  token == null ? csrfTokens.delete(accountId) : csrfTokens.set(accountId, token);
+
 /** Xoá hẳn (hết phiên / xoá tài khoản) */
 export function forgetStudioCache(accountId: string) {
   loaded.add(accountId);
   mem.delete(accountId);
+  csrfTokens.delete(accountId);
   return persist(accountId, null);
 }
 
 /** Chỉ cho test: quên bộ nhớ, lần sau đọc lại Keychain */
 export function resetStudioCacheMemory() {
   mem.clear();
+  csrfTokens.clear();
   loaded.clear();
   writing.clear();
 }

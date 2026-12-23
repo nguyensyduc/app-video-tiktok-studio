@@ -123,8 +123,16 @@ export const VideoStatSchema = z.object({
   comments: z.number().min(0).optional(),
   /** Thu nhập ước tính của video */
   rewards: z.number().optional(),
-  /** Studio web chỉ cho biết video có bị loại khỏi Creator Rewards hay không (không có trạng thái khiếu nại) */
+  /**
+   * Studio web chỉ cho biết video có bị loại khỏi Creator Rewards hay không (không có trạng thái khiếu nại).
+   * 'unknown': bài đăng mới (pending) chưa biết có bị loại không – chưa có thu nhập.
+   */
   status: z.enum(['eligible', 'disqualified', 'unknown']).default('unknown'),
+  /**
+   * true: bài đăng mới từ tab Bài đăng, danh sách Creator Rewards chưa có (trễ 1–2 ngày). Trạng thái 'unknown', hoặc
+   * 'disqualified' nếu kiểm tra sớm (video_reward_analytics) thấy đã bị loại. Danh sách Creator Rewards có video thì bỏ.
+   */
+  pending: z.literal(true).optional(),
   /** Ảnh bìa đã tải qua proxy của tài khoản, lưu thành file trong máy (THUMB_FILE_RE) */
   thumbFile: z.string().regex(THUMB_FILE_RE).optional(),
   /** Lần làm mới gần nhất đọc được video này */
@@ -220,6 +228,29 @@ export interface PunishedVideo {
   thumbUrl?: string;
 }
 
+/** Kiểm tra sớm một bài đăng mới (/m10n_center/video_reward_analytics – trang thu nhập của một video) */
+export interface RewardsCheck {
+  id: string;
+  /** Đã bị loại khỏi Creator Rewards */
+  punished: boolean;
+  title?: string;
+  publishedAt?: number;
+  /** Link ảnh bìa đã ký, hết hạn sau vài giờ – không lưu */
+  thumbUrl?: string;
+}
+
+/** Một bài đăng trong danh sách bài đăng của Studio (item_list): chưa có thu nhập / trạng thái Creator Rewards */
+export interface PostedVideo {
+  id: string;
+  title: string;
+  publishedAt: number;
+  views?: number;
+  likes?: number;
+  comments?: number;
+  /** Link ảnh bìa đã ký, hết hạn sau vài giờ – không lưu */
+  thumbUrl?: string;
+}
+
 export interface ParsedStudio {
   daily: DailyEarning[];
   views?: DailyViews[];
@@ -230,6 +261,13 @@ export interface ParsedStudio {
   eligibleIds?: string[];
   /** Mọi video Creator Rewards đọc được lần này, kèm link ảnh bìa (đã ký, hết hạn sau vài giờ – không lưu) */
   videos?: (Omit<VideoStat, 'thumbFile' | 'updatedAt'> & { thumbUrl?: string })[];
+  /**
+   * Bài đăng mới nhất theo tab Bài đăng của Studio (/tiktok/creator/manage/item_list/v1/) – có ngay khi đăng, trong khi
+   * `videos` (Creator Rewards) trễ 1–2 ngày. undefined: lần này không đọc được (mergeParsed).
+   */
+  posts?: PostedVideo[];
+  /** Kết quả kiểm tra sớm các bài đăng đang chờ (có bị loại chưa) */
+  checks?: RewardsCheck[];
   program?: Omit<ProgramStatus, 'checkedAt'>;
   username?: string;
   nickname?: string;

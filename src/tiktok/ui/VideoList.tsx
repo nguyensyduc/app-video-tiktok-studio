@@ -13,7 +13,8 @@ export const PAGE_SIZE = 10;
 export const VIDEO_STATUS: Record<VideoStat['status'], { text: string; tone: Tone }> = {
   eligible: { text: 'Đủ điều kiện', tone: 'ok' },
   disqualified: { text: 'Bị loại', tone: 'err' },
-  unknown: { text: 'Chưa rõ', tone: '' },
+  // Bài đăng mới (tab Bài đăng): TikTok chưa đưa vào Creator Rewards (trễ 1–2 ngày), chưa có thu nhập
+  unknown: { text: 'Chờ số liệu', tone: '' },
 };
 
 /**

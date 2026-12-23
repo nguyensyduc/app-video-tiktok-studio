@@ -1,8 +1,8 @@
-import { parseStudioResponses, type CapturedResponse, type ParsedStudio } from '../core';
+import { csrfTokenOf, parseStudioResponses, type CapturedResponse, type ParsedStudio } from '../core';
 import { insightUrl, isProxyRefusal } from './insight';
-import { storeIdOf, studioGet } from './native';
+import { storeIdOf, studioGet, studioPost } from './native';
 import type { RefetchPlan } from './refetch';
-import { studioCacheFor, updateStudioCache } from './studioCache';
+import { csrfTokenFor, setCsrfToken, studioCacheFor, updateStudioCache } from './studioCache';
 import { DESKTOP_UA, MAX_POST_PAGES, MONETIZATION, VIEW_DAYS } from './scripts';
 
 /**
@@ -55,6 +55,21 @@ export const STUDIO_PARAM_KEYS = new Set([
   'page',
 ]);
 
+/**
+ * Danh sách bài đăng của tab Bài đăng (POST, mới nhất trước) – trang Monetization không gọi API này, app tự gọi thêm
+ * vì video mới chỉ vào reward_analytics_per_post sau 1–2 ngày. Body như trang Bài đăng gửi (parsers.ts).
+ */
+export const POSTS_LIST_PATH = '/tiktok/creator/manage/item_list/v1/';
+/** Đủ cho vài ngày Creator Rewards chưa có số với kênh đăng ~4 video/ngày */
+export const POSTS_LIST_SIZE = 20;
+export const POSTS_LIST_BODY = JSON.stringify({
+  cursor: 0,
+  size: POSTS_LIST_SIZE,
+  query: { sort_orders: [{ field_name: 'post_time', order: 2 }], conditions: [] },
+});
+/** Trang Bài đăng của Studio – Referer khi gọi thẳng danh sách bài đăng */
+export const CONTENT_PAGE = 'https://www.tiktok.com/tiktokstudio/content';
+
 type Query = [string, string][];
 export type StudioTemplates = Partial<Record<keyof typeof PATHS, Query>>;
 
@@ -104,6 +119,10 @@ export function studioTemplatesOf(urls: string[]): StudioTemplates | null {
   return out.analytics?.some(([k, v]) => k === 'device_id' && v) ? out : null;
 }
 
+/** URL danh sách bài đăng: tham số chung (device_id…) như API doanh thu trang đã gọi. null: chưa có mẫu. */
+export const postsListUrl = (t: StudioTemplates | null | undefined) =>
+  t?.analytics ? studioUrl(POSTS_LIST_PATH, t.analytics) : null;
+
 /** Lần mở trang vừa xong: lưu mẫu URL + lúc mở trang (bộ nhớ + Keychain, studioCache.ts) */
 export const rememberStudioTemplates = async (accountId: string, urls: string[], now = Date.now()) => {
   const templates = studioTemplatesOf(urls);
@@ -120,8 +139,8 @@ const between = (a: number, b: number) => a + Math.random() * (b - a);
 
 /**
  * Làm mới bằng cách gọi thẳng, đọc đúng những gì StudioRefresher đọc (doanh thu, lượt xem VIEW_DAYS ngày, danh sách
- * video tới plan.postsSince, user / all_programs khi plan cần) với nhịp như captureScript: các API lệch nhau ngẫu
- * nhiên, trang video lần lượt có giãn cách. null: không gọi thẳng được lần này → làm mới bằng trang.
+ * video tới plan.postsSince, bài đăng mới nhất, user / all_programs khi plan cần) với nhịp như captureScript: các API
+ * lệch nhau ngẫu nhiên, trang video lần lượt có giãn cách. null: không gọi thẳng được lần này → làm mới bằng trang.
  * Ném lỗi khi native từ chối vì kho chưa gắn proxy.
  */
 export async function refreshDirect(
@@ -184,13 +203,53 @@ export async function refreshDirect(
     }
   };
 
+  // API user: khi plan cần thông tin kênh, hoặc chưa có tt-csrf-token của phiên (để POST danh sách bài đăng). Chỉ
+  // vì token thì lỗi cũng không sao – làm tiếp không có bài đăng mới.
+  const needToken = csrfTokenFor(accountId) == null;
+  const user: Promise<Record<string, unknown> | null> =
+    t.user && (plan.user || needToken)
+      ? (async () => {
+          delay += between(120, 500);
+          await wait(delay);
+          const b = await get(studioUrl(PATHS.user, t.user!));
+          mark('kênh');
+          return b;
+        })()
+      : Promise.resolve(null);
+  const userNeeded = plan.user ? user : user.catch((e) => (isProxyRefusal(e) ? Promise.reject(e) : null));
+
+  /** Bài đăng mới nhất – lỗi thì bỏ qua (chỉ thiếu video chưa có trong Creator Rewards), trừ khi kho chưa gắn proxy */
+  const latestPosts = async () => {
+    const listUrl = postsListUrl(t);
+    if (!listUrl) return;
+    const userBody = await user.catch(() => null);
+    if (userBody) setCsrfToken(accountId, csrfTokenOf(userBody));
+    const csrf = csrfTokenFor(accountId);
+    if (csrf == null) return;
+    await wait(between(300, 900));
+    if (stopped) return;
+    try {
+      const r = await studioPost(storeId, listUrl, POSTS_LIST_BODY, csrf, DESKTOP_UA, CONTENT_PAGE, viaProxy);
+      if (r.status !== 200) throw new Error(`HTTP ${r.status}`);
+      const body: unknown = JSON.parse(r.body);
+      if (!isObj(body) || !okBody(body) || !Array.isArray(body.item_list)) throw new Error(`TikTok trả lỗi: ${r.body.slice(0, 200)}`);
+      responses.push({ url: listUrl, body });
+      mark('bài đăng');
+    } catch (e) {
+      if (isProxyRefusal(e)) throw e;
+      setCsrfToken(accountId, null); // lần sau lấy lại token
+      if (__DEV__) console.log(`[StudioDirect] bài đăng mới: ${e instanceof Error ? e.message : String(e)}`);
+    }
+  };
+
   const views = insightUrl(params, [{ insigh_type: 'vv_history', days: VIEW_DAYS, end_days: 1 }]);
   try {
     const [postsDone] = await Promise.all([
       posts(),
       one(studioUrl(PATHS.analytics, t.analytics), 'doanh thu'),
       one(views, 'lượt xem'),
-      plan.user && t.user ? one(studioUrl(PATHS.user, t.user), 'kênh') : null,
+      userNeeded,
+      latestPosts(),
       plan.programs && t.programs ? one(studioUrl(PATHS.programs, t.programs), 'chương trình') : null,
     ]);
     const ms = now() - started;

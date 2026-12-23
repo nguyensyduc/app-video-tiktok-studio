@@ -3,6 +3,8 @@ import {
   computeStats,
   mergeParsed,
   needsVideoInsight,
+  PENDING_POST_DAYS,
+  pendingToCheck,
   revenueWindow,
   setVideoInsight,
   shiftDate,
@@ -12,6 +14,7 @@ import {
   videosOfMonth,
   windowTotal,
   type ChannelData,
+  type PostedVideo,
   type VideoStat,
 } from './index';
 
@@ -240,6 +243,109 @@ describe('danh sách video theo tháng', () => {
     expect(videosOfMonth(data, '2026-12').map((v) => v.id)).toEqual(['c', 'b']);
     expect(videosOfMonth(data, '2026-11').map((v) => v.id)).toEqual(['a']);
     expect(videosOfMonth(undefined, '2026-12')).toEqual([]);
+  });
+
+  describe('bài đăng mới (item_list) chưa có trong Creator Rewards', () => {
+    const post = (id: string, publishedAt: number, extra: Partial<PostedVideo> = {}): PostedVideo => ({ id, title: id, publishedAt, ...extra });
+
+    it('thêm với trạng thái unknown, chưa có thu nhập; video đã có trong Creator Rewards chỉ cập nhật số', () => {
+      const r = mergeParsed(
+        undefined,
+        {
+          daily: [],
+          videos: [pv('old', now - 2 * DAY, { views: 10, rewards: 0.5 })],
+          posts: [post('new', now - 3600, { views: 50, likes: 4, thumbUrl: 'https://x' }), post('old', now - 2 * DAY, { views: 30 })],
+        },
+        now,
+      );
+      expect(r.videos).toEqual([
+        { id: 'new', title: 'new', publishedAt: now - 3600, status: 'unknown', pending: true, views: 50, likes: 4, updatedAt: now },
+        { ...pv('old', now - 2 * DAY, { views: 30, rewards: 0.5 }), updatedAt: now },
+      ]);
+    });
+
+    it('Creator Rewards có video rồi → thành eligible, có thu nhập, giữ ảnh bìa', () => {
+      const first = mergeParsed(undefined, { daily: [], posts: [post('n', now - DAY, { views: 5 })] }, now - DAY);
+      const withThumb = { ...first, videos: first.videos.map((v) => ({ ...v, thumbFile: 'abcdef123456/n.jpg' })) };
+      const r = mergeParsed(withThumb, { daily: [], videos: [pv('n', now - DAY, { views: 8, rewards: 0.1 })], posts: [] }, now);
+      expect(r.videos).toEqual([{ ...pv('n', now - DAY, { views: 8, rewards: 0.1 }), thumbFile: 'abcdef123456/n.jpg', updatedAt: now }]);
+    });
+
+    it('bỏ bài đăng không thuộc Creator Rewards: Creator Rewards đã có số tới sau ngày đăng hơn 1 ngày mà vẫn thiếu', () => {
+      const first = mergeParsed(undefined, { daily: [], posts: [post('short', now - 3 * DAY), post('fresh', now - 3600)] }, now - 3600);
+      expect(first.videos.map((v) => v.id)).toEqual(['fresh', 'short']);
+      const r = mergeParsed(first, { daily: [], videos: [pv('cr', now - DAY)], posts: [post('short', now - 3 * DAY), post('fresh', now - 3600)] }, now);
+      expect(r.videos.map((v) => [v.id, v.status])).toEqual([
+        ['fresh', 'unknown'],
+        ['cr', 'eligible'],
+      ]);
+    });
+
+    it(`chờ quá PENDING_POST_DAYS (${PENDING_POST_DAYS} ngày) → bỏ; không thêm bài cũ hơn`, () => {
+      const first = mergeParsed(undefined, { daily: [], posts: [post('p', now - DAY)] }, now - DAY);
+      expect(first.videos).toHaveLength(1);
+      const later = now - DAY + PENDING_POST_DAYS * DAY + 1000;
+      expect(mergeParsed(first, { daily: [] }, later).videos).toEqual([]);
+      expect(mergeParsed(undefined, { daily: [], posts: [post('q', now - (PENDING_POST_DAYS + 1) * DAY)] }, now).videos).toEqual([]);
+    });
+
+    it('kiểm tra sớm thấy bị loại → Bị loại ngay + vào danh sách video bị loại; video đã có trong Creator Rewards bỏ qua', () => {
+      const first = mergeParsed(
+        undefined,
+        { daily: [], videos: [pv('cr', now - 2 * DAY)], posts: [post('p', now - 3600), post('q', now - 7200)] },
+        now - 60_000,
+      );
+      const r = mergeParsed(
+        first,
+        {
+          daily: [],
+          checks: [
+            { id: 'p', punished: true, title: 'P' },
+            { id: 'q', punished: false },
+            { id: 'cr', punished: true },
+          ],
+        },
+        now,
+      );
+      expect(r.videos.map((v) => [v.id, v.status, v.pending ?? false])).toEqual([
+        ['p', 'disqualified', true],
+        ['q', 'unknown', true],
+        ['cr', 'eligible', false],
+      ]);
+      expect(r.disqualified).toEqual([{ id: 'p', title: 'p', url: 'https://www.tiktok.com/video/p', publishedAt: now - 3600, disqualifiedAt: now }]);
+      expect(pendingToCheck(r).map((v) => v.id)).toEqual(['q']);
+
+      // Làm mới sau: bài đăng vẫn chờ → giữ Bị loại; danh sách Creator Rewards có video → theo danh sách, giữ ngày bị loại
+      const again = mergeParsed(r, { daily: [], posts: [post('p', now - 3600)] }, now + 60_000);
+      expect(again.videos.find((v) => v.id === 'p')?.status).toBe('disqualified');
+      const listed = mergeParsed(
+        again,
+        { daily: [], videos: [pv('p', now - 3600, { status: 'disqualified' })], punished: [{ id: 'p', title: 'p' }], eligibleIds: [] },
+        now + 2 * DAY,
+      );
+      expect(listed.videos.find((v) => v.id === 'p')).toMatchObject({ status: 'disqualified' });
+      expect(listed.videos.find((v) => v.id === 'p')?.pending).toBeUndefined();
+      expect(listed.disqualified.find((v) => v.id === 'p')?.disqualifiedAt).toBe(now);
+    });
+
+    it('kiểm tra sớm: TikTok gỡ cờ bị loại → về Chờ số liệu, bỏ khỏi danh sách video bị loại', () => {
+      const first = mergeParsed(undefined, { daily: [], posts: [post('p', now - 3600)] }, now - 60_000);
+      const dq = mergeParsed(first, { daily: [], checks: [{ id: 'p', punished: true }] }, now);
+      const r = mergeParsed(dq, { daily: [], checks: [{ id: 'p', punished: false }] }, now + 60_000);
+      expect(r.videos[0]).toMatchObject({ status: 'unknown', pending: true });
+      expect(r.disqualified).toEqual([]);
+    });
+
+    it('bản lưu cũ: unknown không có cờ pending vẫn coi là bài đang chờ', () => {
+      const old = { ...empty, videos: [{ ...pv('p', now - 3600), status: 'unknown' as const, updatedAt: now - 1000 }] };
+      expect(pendingToCheck(old).map((v) => v.id)).toEqual(['p']);
+      expect(mergeParsed(old, { daily: [] }, now + PENDING_POST_DAYS * DAY).videos).toEqual([]);
+    });
+
+    it('lần này không đọc được bài đăng → giữ bài đang chờ', () => {
+      const first = mergeParsed(undefined, { daily: [], posts: [post('p', now - DAY)] }, now - DAY);
+      expect(mergeParsed(first, { daily: [] }, now).videos.map((v) => v.id)).toEqual(['p']);
+    });
   });
 
   it('RPM tự tính = thu nhập ÷ lượt xem × 1000; thiếu thu nhập hoặc chưa có view → null', () => {

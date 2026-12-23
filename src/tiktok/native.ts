@@ -22,6 +22,15 @@ type NativeDataStore = {
     referer: string,
     requireProxy: boolean,
   ): Promise<{ status: number; body: string }>;
+  studioPost?(
+    url: string,
+    body: string,
+    csrf: string,
+    uuid: string,
+    userAgent: string,
+    referer: string,
+    requireProxy: boolean,
+  ): Promise<{ status: number; body: string }>;
 };
 
 /** Cấu hình gửi sang native. Thiếu password → native đọc Keychain theo proxyId. */
@@ -136,4 +145,22 @@ export async function studioGet(
 ): Promise<{ status: number; body: string }> {
   if (!N?.studioGet) throw new Error('Bản app chưa hỗ trợ gọi thẳng');
   return N.studioGet(url, storeId, userAgent, referer, requireProxy);
+}
+
+/**
+ * POST body JSON tới API danh sách bài đăng của TikTok Studio (tab Bài đăng – /tiktok/creator/manage/item_list/v1/),
+ * như studioGet: cookie của tài khoản, qua proxy của kho, native chỉ cho đúng đường dẫn đó. csrf: tt-csrf-token trang
+ * lấy từ API user ('' – không gửi).
+ */
+export async function studioPost(
+  storeId: string,
+  url: string,
+  body: string,
+  csrf: string,
+  userAgent: string,
+  referer: string,
+  requireProxy: boolean,
+): Promise<{ status: number; body: string }> {
+  if (!N?.studioPost) throw new Error('Bản app chưa hỗ trợ gọi thẳng danh sách bài đăng');
+  return N.studioPost(url, body, csrf, storeId, userAgent, referer, requireProxy);
 }

@@ -5,6 +5,7 @@ import {
   ChannelDataSchema,
   mergeParsed,
   monthKey,
+  pendingToCheck,
   setVideoInsight,
   TiktokStateSchema,
   type ParsedStudio,
@@ -20,6 +21,7 @@ import { downloadThumb, downloadThumbFile, pruneThumbs, runPool, THUMB_PARALLEL,
 import type { RefreshResult } from './StudioRefresher';
 import { fetchVideoInsightDirect, rememberInsightParams } from './insight';
 import { forgetStudioCache } from './studioCache';
+import { checkPendingVideos } from './earlyCheck';
 import { refreshDirect, rememberStudioTemplates } from './studioDirect';
 import type { VideoInsightResult } from './VideoInsightFetcher';
 
@@ -44,6 +46,8 @@ const BUSY_MSG = 'Tài khoản này đang mở Studio hoặc đang làm mới';
 const thumbsRunning = new Set<string>();
 /** Tài khoản đang tải ảnh bìa cho danh sách video theo tháng */
 const videoThumbsRunning = new Set<string>();
+/** Tài khoản đang kiểm tra sớm bài đăng mới (earlyCheck.ts) */
+const checksRunning = new Set<string>();
 
 /** Mã tài khoản: 12 ký tự hex (TiktokIdSchema). Chỉ là mã nội bộ, không cần ngẫu nhiên mật mã. */
 const newId = () => Array.from({ length: 12 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
@@ -212,7 +216,7 @@ export const useTiktok = create<TiktokStore>((set, get) => {
    * 100–400 ms), qua đúng proxy của tài khoản, lưu thành file trong máy thay vì data URL trong state. Chỉ video chưa
    * có ảnh, ưu tiên tháng đang xem. Tài khoản bị xoá giữa chừng → dừng.
    */
-  const updateVideoThumbs = async (id: string, videos: ParsedStudio['videos']) => {
+  const updateVideoThumbs = async (id: string, videos: Parameters<typeof videoThumbsToFetch>[1]) => {
     if (videoThumbsRunning.has(id)) return;
     const todo = videoThumbsToFetch(get().state?.data[id]?.videos ?? [], videos, get().month);
     if (!todo.length) return;
@@ -238,6 +242,38 @@ export const useTiktok = create<TiktokStore>((set, get) => {
       );
     } finally {
       videoThumbsRunning.delete(id);
+    }
+  };
+
+  /**
+   * Bài đăng mới chưa có trong danh sách Creator Rewards: hỏi API thu nhập của từng video xem đã bị loại chưa
+   * (earlyCheck.ts) – bị loại thì hiện ngay, không chờ 1–2 ngày. Chạy sau lần làm mới, qua proxy của tài khoản; lỗi
+   * thì lần làm mới sau kiểm tra lại.
+   */
+  const runEarlyChecks = async (id: string) => {
+    if (checksRunning.has(id)) return;
+    const todo = pendingToCheck(get().state?.data[id]);
+    const acc = account(id);
+    if (!todo.length || !acc) return;
+    checksRunning.add(id);
+    try {
+      const checks = await checkPendingVideos(
+        id,
+        todo.map((v) => v.id),
+        !!acc.proxyId,
+        { stop: () => !account(id) },
+      );
+      if (!checks?.length) return;
+      update((s) => (s.data[id] ? { ...s, data: { ...s.data, [id]: mergeParsed(s.data[id], { daily: [], checks }) } } : s));
+      const punished = checks
+        .filter((c) => c.punished)
+        .map((c) => ({ id: c.id, title: c.title ?? '', publishedAt: c.publishedAt, thumbUrl: c.thumbUrl }));
+      if (punished.length) updateThumbs(id, punished);
+    } catch (e) {
+      // Kho chưa gắn proxy → không gọi bằng IP thật, lần làm mới sau thử lại
+      if (__DEV__) console.log(`[EarlyCheck] dừng: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      checksRunning.delete(id);
     }
   };
 
@@ -267,7 +303,10 @@ export const useTiktok = create<TiktokStore>((set, get) => {
       const knownKey = account(id)?.avatarKey;
       apply(id, r.parsed);
       // Lần mở trang: lưu tham số + mẫu URL để lần sau gọi thẳng (kể cả sau khi mở lại app – Keychain, studioCache.ts)
-      rememberInsightParams(id, r.insightParams).then(() => rememberStudioTemplates(id, r.studioUrls));
+      // …rồi kiểm tra sớm bài đăng mới có bị loại chưa (cần mẫu URL vừa lưu)
+      rememberInsightParams(id, r.insightParams)
+        .then(() => rememberStudioTemplates(id, r.studioUrls))
+        .then(() => runEarlyChecks(id));
       // Đã đọc đủ tới đầu tháng trước → các lần làm mới trong 1 ngày tới chỉ đọc tháng này (refetch.ts)
       if (plan?.postsFull && r.postsDone) markPostsFull(id);
       // Lần này không đọc API user (refetch.ts) → nhận diện avatar của kênh bằng mã ảnh đã lưu, không lấy bừa
@@ -278,7 +317,7 @@ export const useTiktok = create<TiktokStore>((set, get) => {
       else if (r.parsed.avatarUri) clearWrongAvatar(id, r.parsed.avatarUri);
       updateThumbs(id, r.parsed.punished);
       pruneVideoThumbs(id);
-      updateVideoThumbs(id, r.parsed.videos);
+      updateVideoThumbs(id, [...(r.parsed.videos ?? []), ...(r.parsed.posts ?? [])]);
     } else if (r.kind === 'expired') {
       setStatus(id, 'expired', EXPIRED);
       forgetStudioCache(id);

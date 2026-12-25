@@ -289,7 +289,7 @@ describe('danh sách video theo tháng', () => {
       expect(mergeParsed(undefined, { daily: [], posts: [post('q', now - (PENDING_POST_DAYS + 1) * DAY)] }, now).videos).toEqual([]);
     });
 
-    it('kiểm tra sớm thấy bị loại → Bị loại ngay + vào danh sách video bị loại; video đã có trong Creator Rewards bỏ qua', () => {
+    it('kiểm tra sớm: bị loại → Bị loại ngay + vào danh sách video bị loại; không bị phạt → Đủ điều kiện; video đã có trong Creator Rewards bỏ qua', () => {
       const first = mergeParsed(
         undefined,
         { daily: [], videos: [pv('cr', now - 2 * DAY)], posts: [post('p', now - 3600), post('q', now - 7200)] },
@@ -309,15 +309,24 @@ describe('danh sách video theo tháng', () => {
       );
       expect(r.videos.map((v) => [v.id, v.status, v.pending ?? false])).toEqual([
         ['p', 'disqualified', true],
-        ['q', 'unknown', true],
+        ['q', 'eligible', true],
         ['cr', 'eligible', false],
       ]);
+      // Đủ điều kiện nhưng chưa có thu nhập (chưa vào danh sách Creator Rewards)
+      expect(r.videos.find((v) => v.id === 'q')?.rewards).toBeUndefined();
       expect(r.disqualified).toEqual([{ id: 'p', title: 'p', url: 'https://www.tiktok.com/video/p', publishedAt: now - 3600, disqualifiedAt: now }]);
       expect(pendingToCheck(r).map((v) => v.id)).toEqual(['q']);
 
-      // Làm mới sau: bài đăng vẫn chờ → giữ Bị loại; danh sách Creator Rewards có video → theo danh sách, giữ ngày bị loại
-      const again = mergeParsed(r, { daily: [], posts: [post('p', now - 3600)] }, now + 60_000);
+      // Làm mới sau: bài đăng vẫn chờ → giữ Bị loại / Đủ điều kiện (vẫn kiểm tra lại video đủ điều kiện); danh sách
+      // Creator Rewards có video → theo danh sách, giữ ngày bị loại
+      const again = mergeParsed(r, { daily: [], posts: [post('p', now - 3600), post('q', now - 7200)] }, now + 60_000);
       expect(again.videos.find((v) => v.id === 'p')?.status).toBe('disqualified');
+      expect(again.videos.find((v) => v.id === 'q')).toMatchObject({ status: 'eligible', pending: true });
+      expect(pendingToCheck(again).map((v) => v.id)).toEqual(['q']);
+      // Đủ điều kiện rồi TikTok gắn cờ sau → Bị loại
+      const flagged = mergeParsed(again, { daily: [], checks: [{ id: 'q', punished: true }] }, now + 90_000);
+      expect(flagged.videos.find((v) => v.id === 'q')?.status).toBe('disqualified');
+      expect(flagged.disqualified.map((v) => v.id)).toContain('q');
       const listed = mergeParsed(
         again,
         { daily: [], videos: [pv('p', now - 3600, { status: 'disqualified' })], punished: [{ id: 'p', title: 'p' }], eligibleIds: [] },
@@ -328,11 +337,11 @@ describe('danh sách video theo tháng', () => {
       expect(listed.disqualified.find((v) => v.id === 'p')?.disqualifiedAt).toBe(now);
     });
 
-    it('kiểm tra sớm: TikTok gỡ cờ bị loại → về Chờ số liệu, bỏ khỏi danh sách video bị loại', () => {
+    it('kiểm tra sớm: TikTok gỡ cờ bị loại → Đủ điều kiện, bỏ khỏi danh sách video bị loại', () => {
       const first = mergeParsed(undefined, { daily: [], posts: [post('p', now - 3600)] }, now - 60_000);
       const dq = mergeParsed(first, { daily: [], checks: [{ id: 'p', punished: true }] }, now);
       const r = mergeParsed(dq, { daily: [], checks: [{ id: 'p', punished: false }] }, now + 60_000);
-      expect(r.videos[0]).toMatchObject({ status: 'unknown', pending: true });
+      expect(r.videos[0]).toMatchObject({ status: 'eligible', pending: true });
       expect(r.disqualified).toEqual([]);
     });
 

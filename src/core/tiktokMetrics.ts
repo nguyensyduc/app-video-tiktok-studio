@@ -184,8 +184,8 @@ export function mergeParsed(prev: ChannelData | undefined, parsed: ParsedStudio,
       id: p.id,
       title: p.title,
       publishedAt: p.publishedAt,
-      // Kiểm tra sớm đã thấy bị loại → giữ
-      status: old?.status === 'disqualified' ? 'disqualified' : 'unknown',
+      // Kiểm tra sớm đã có kết quả (đủ điều kiện / bị loại) → giữ
+      status: old && isPending(old) ? old.status : 'unknown',
       pending: true,
       ...counts,
       updatedAt: now,
@@ -197,8 +197,9 @@ export function mergeParsed(prev: ChannelData | undefined, parsed: ParsedStudio,
     }
     videoById.set(p.id, next);
   }
-  // Kiểm tra sớm (video_reward_analytics): bài đang chờ đã bị loại → 'disqualified' + vào danh sách video bị loại ngay,
-  // không chờ danh sách Creator Rewards. Video đã có trong danh sách Creator Rewards thì theo danh sách đó.
+  // Kiểm tra sớm (video_reward_analytics): bài đang chờ đã bị loại → 'disqualified' + vào danh sách video bị loại ngay;
+  // không bị phạt → 'eligible' như app TikTok hiện (vẫn pending: chưa có thu nhập). Không chờ danh sách Creator Rewards.
+  // Video đã có trong danh sách Creator Rewards thì theo danh sách đó.
   for (const c of parsed.checks ?? []) {
     const v = videoById.get(c.id);
     if (!v || !isPending(v)) continue;
@@ -213,10 +214,10 @@ export function mergeParsed(prev: ChannelData | undefined, parsed: ParsedStudio,
         disqualifiedAt: old?.disqualifiedAt ?? now,
         ...(old?.thumb ? { thumb: old.thumb } : {}),
       });
-    } else if (v.status === 'disqualified') {
+    } else {
+      videoById.set(c.id, { ...v, status: 'eligible', pending: true });
       // TikTok gỡ cờ (kháng nghị thành công)
-      videoById.set(c.id, { ...v, status: 'unknown', pending: true });
-      dq.delete(c.id);
+      if (v.status === 'disqualified') dq.delete(c.id);
     }
   }
   // Bài đăng chờ quá lâu, hoặc Creator Rewards đã có số tới sau ngày đăng mà không có video → bỏ (video không thuộc
@@ -245,10 +246,13 @@ export function mergeParsed(prev: ChannelData | undefined, parsed: ParsedStudio,
 /** Bài đăng mới chưa có trong danh sách Creator Rewards ('unknown' không cờ: bản lưu trước khi có cờ pending) */
 export const isPending = (v: Pick<VideoStat, 'pending' | 'status'>) => v.pending === true || v.status === 'unknown';
 
-/** Bài đăng đang chờ cần kiểm tra sớm xem đã bị loại chưa (mới nhất trước) */
+/**
+ * Bài đăng đang chờ cần kiểm tra sớm (mới nhất trước): chưa có kết quả, hoặc đang đủ điều kiện (TikTok có thể gắn cờ
+ * sau). Video đã bị loại không kiểm tra lại.
+ */
 export const pendingToCheck = (data: ChannelData | undefined, max = MAX_EARLY_CHECKS): VideoStat[] =>
   (data?.videos ?? [])
-    .filter((v) => isPending(v) && v.status === 'unknown')
+    .filter((v) => isPending(v) && v.status !== 'disqualified')
     .sort((a, b) => b.publishedAt - a.publishedAt)
     .slice(0, max);
 

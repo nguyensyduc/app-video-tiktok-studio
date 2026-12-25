@@ -10,7 +10,8 @@ import type { DailyEarning, DailyViews, ParsedStudio, PostedVideo, RewardsCheck,
  *      video_analytics_video_list[] = { video_id_str, video_name, publish_date_unix_time, views, likes, comments,
  *        shares, saves, video_duration, video_thumbnail (link ảnh bìa đã ký), est_rewards: { units, nanos },
  *        video_analytics_programs: [{ m10n_program, program_name, is_punished }] }
- *      Số của từng video là tổng tích luỹ (bộ lọc video_analytics_display_time_range của trang chỉ áp cho biểu đồ).
+ *      Số của từng video là tổng tích luỹ với video_analytics_display_time_range = 1 (mặc định của trang; 4 cũng vậy).
+ *      Giá trị 2 / 3 cắt est_rewards theo khoảng ngày (video tháng trước trả 0) – đã thử 26/12/2026, đừng đổi.
  *      KHÔNG có view đủ điều kiện, RPM hay trạng thái khiếu nại (đã kiểm tra response thật 21/12/2026).
  *  - /aweme/v2/data/insight/?type_requests=[{"insigh_type":"vv_history","days":N,"end_days":E}]
  *      vv_history[] = { status, value } – N ngày, phần tử cuối là ngày (hôm nay − E); status ≠ 0: chưa có số

@@ -393,8 +393,37 @@ describe('số liệu chi tiết của video', () => {
   it('tim / bình luận lấy từ số liệu chi tiết; lượt xem lấy số đọc gần đây hơn', () => {
     const v = video(at('2026-11-24T10:00'), { views: 1118, likes: 0, comments: 0, updatedAt: now });
     expect(videoCounts(v)).toEqual({ views: 1118, likes: 0, comments: 0 });
-    expect(videoCounts({ ...v, insight, insightAt: now + 1 })).toEqual({ views: 1200, likes: 11, comments: 0 });
+    expect(videoCounts({ ...v, insight, insightAt: now + 1 })).toEqual({ views: 1200, likes: 11, comments: 0, rewards: 0.05 });
     expect(videoCounts({ ...v, insight, insightAt: now - 1 }).views).toBe(1118);
+  });
+
+  it('thu nhập: danh sách cũ hơn biểu đồ 7 ngày đầu → lấy tổng biểu đồ (1,15 $ → 1,18 $), RPM theo số đó', () => {
+    // Số thật @user4782563425832, video 7722130796496047382: danh sách đọc lúc TikTok mới có ngày 23/12
+    const days = [
+      { date: '2026-12-22', value: 0 },
+      { date: '2026-12-23', value: 1.15 },
+      { date: '2026-12-24', value: 0.03 },
+      { date: '2026-12-25', value: null },
+    ];
+    const v = video(at('2026-12-23T06:00'), { rewards: 1.15, views: 1000, updatedAt: now });
+    expect(videoCounts(v).rewards).toBe(1.15);
+    expect(videoCounts({ ...v, insight: { rewards: days }, insightAt: now + 1 }).rewards).toBe(1.18);
+    expect(videoRpm({ ...v, insight: { rewards: days }, insightAt: now + 1 })).toBe(1.18);
+    // Làm mới danh sách sau đó: số danh sách mới hơn → theo danh sách
+    expect(videoCounts({ ...v, rewards: 1.18, insight: { rewards: days }, insightAt: now - 1 }).rewards).toBe(1.18);
+  });
+
+  it('thu nhập: video cũ có thu nhập sau 7 ngày đầu → giữ tổng của danh sách dù biểu đồ đọc sau', () => {
+    const v = video(at('2026-11-10T06:00'), { rewards: 21.02, updatedAt: now });
+    const insight7 = { rewards: [{ date: '2026-11-10', value: 8 }, { date: '2026-11-11', value: 5 }] };
+    expect(videoCounts({ ...v, insight: insight7, insightAt: now + 1 }).rewards).toBe(21.02);
+  });
+
+  it('thu nhập: chưa vào danh sách Creator Rewards → theo biểu đồ; biểu đồ chưa có số → không có', () => {
+    const v = video(at('2026-12-24T06:00'), { pending: true, updatedAt: now });
+    expect(videoCounts({ ...v, insight: { rewards: [{ date: '2026-12-24', value: 0.17 }] }, insightAt: now + 1 }).rewards).toBe(0.17);
+    expect(videoCounts({ ...v, insight: { rewards: [{ date: '2026-12-24', value: null }] }, insightAt: now + 1 }).rewards).toBeUndefined();
+    expect(videoCounts(v).rewards).toBeUndefined();
   });
 
   it('setVideoInsight lưu vào đúng video; làm mới sau đó vẫn giữ', () => {

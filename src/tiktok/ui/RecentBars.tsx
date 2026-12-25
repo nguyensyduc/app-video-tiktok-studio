@@ -83,7 +83,8 @@ export function RecentBars({
                 <View style={[s.bar, { height: h }, d.date === picked && s.barPicked]} />
               )}
             </View>
-            <Text style={[s.day, isToday && s.dayToday]} numberOfLines={1}>
+            {/* 7 cột (màn chi tiết video): "Hôm nay" không vừa → thu nhỏ chữ thay vì cắt "Hôm n…" */}
+            <Text style={[s.day, isToday && s.dayToday]} numberOfLines={1} adjustsFontSizeToFit minimumFontScale={0.7}>
               {dayLabel(d.date, today, short)}
             </Text>
           </Pressable>

@@ -41,8 +41,9 @@ export function VideoList({
   const month = useTiktok((s) => s.month);
   const videos = videosOfMonth(data, month);
   const cur = data?.currency ?? 'USD';
-  const total = videos.reduce((sum, v) => sum + (v.rewards ?? 0), 0);
-  const hasRewards = videos.some((v) => v.rewards != null);
+  const rewards = videos.map((v) => videoCounts(v).rewards);
+  const total = rewards.reduce<number>((sum, r) => sum + (r ?? 0), 0);
+  const hasRewards = rewards.some((r) => r != null);
   const updated = videos.reduce((m, v) => Math.max(m, v.updatedAt), 0);
   const [shown, setShown] = useState(PAGE_SIZE);
   // Đổi tháng / kênh → quay lại 10 video đầu
@@ -122,7 +123,7 @@ function VideoRow({ v, currency, first, onPress }: { v: VideoStat; currency: str
           </View>
           <Pill text={st.text} tone={st.tone} small />
           <View style={s.moneyRow}>
-            <Text style={s.money}>{money(v.rewards, currency)}</Text>
+            <Text style={s.money}>{money(n.rewards, currency)}</Text>
             <Text style={ui.muted}>
               RPM {rpm != null ? money(rpm, currency, 4) : '—'}
             </Text>

@@ -84,10 +84,12 @@ describe('VideoDetail', () => {
     });
     const text = await render();
     expect(load).not.toHaveBeenCalled();
-    for (const t of ['Thu nhập 7 ngày đầu', 'Lượt xem 7 ngày đầu', '1.069', 'Người xem', '10,7%', '15,3 giây', 'Dành cho bạn', '98%', 'bleach', 'Giữ chân người xem', 'Tải lại']) {
+    for (const t of ['Thu nhập 7 ngày đầu', 'Người xem', '10,7%', '15,3 giây', 'Dành cho bạn', '98%', 'bleach', 'Giữ chân người xem', 'Tải lại']) {
       expect(text).toContain(t);
     }
     expect(text).toMatch(/Lượt tim\n11/);
+    expect(text).toMatch(/Lượt xem\n1\.118/); // dưới 10.000 → đủ số, không "1,1 N"
+    expect(text).not.toContain('Lượt xem 7 ngày đầu'); // đã bỏ: TikTok trễ số theo ngày, biểu đồ thiếu
   });
 
   it('lỗi → hiện lỗi và nút Thử lại', async () => {

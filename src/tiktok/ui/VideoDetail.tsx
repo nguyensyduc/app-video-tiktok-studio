@@ -2,7 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Svg, { Line, Path } from 'react-native-svg';
 import { dateKey, needsVideoInsight, videoCounts, videoRpm, type VideoInsight, type VideoShare, type VideoStat } from '../../core';
-import { ago, compactNumber, dateTime, duration, fullNumber, money, percent } from '../format';
+import { ago, compactNumber, countNumber, dateTime, duration, fullNumber, money, percent } from '../format';
 import { useTiktok } from '../store';
 import { thumbUri } from '../thumbs';
 import { RecentBars } from './RecentBars';
@@ -55,10 +55,10 @@ export function VideoDetail({ accountId, videoId, onBack }: { accountId: string;
           <LoadState v={v} accountId={accountId} />
           {v.insight && <InsightCards insight={v.insight} currency={cur} />}
           <Text style={ui.hint}>
-            Thu nhập và RPM là tổng từ lúc đăng tới lần làm mới gần nhất ({ago(v.updatedAt)}). RPM = thu nhập ÷ lượt xem ×
-            1000 (TikTok Studio web không có view đủ điều kiện của từng video nên thấp hơn RPM trong app TikTok). Số theo
-            ngày chỉ có cho 7 ngày đầu sau khi đăng; TikTok chia ngày theo giờ UTC (chậm hơn giờ Việt Nam 7 tiếng) nên
-            ngày đầu có thể sớm hơn ngày đăng.
+            Thu nhập và RPM là tổng từ lúc đăng tới lần đọc số gần nhất ({ago(Math.max(v.updatedAt, v.insightAt ?? 0))}).
+            RPM = thu nhập ÷ lượt xem × 1000 (TikTok Studio web không có view đủ điều kiện của từng video nên thấp hơn RPM
+            trong app TikTok). Thu nhập theo ngày chỉ có cho 7 ngày đầu sau khi đăng; TikTok chia ngày theo giờ UTC (chậm
+            hơn giờ Việt Nam 7 tiếng) nên ngày đầu có thể sớm hơn ngày đăng.
           </Text>
         </ScrollView>
       )}
@@ -89,11 +89,11 @@ function Summary({ v, currency }: { v: VideoStat; currency: string }) {
         </View>
       </View>
       <View style={s.grid}>
-        <Metric label="Thu nhập" value={money(v.rewards, currency)} />
+        <Metric label="Thu nhập" value={money(n.rewards, currency)} />
         <Metric label="RPM" value={rpm != null ? money(rpm, currency, 4) : '—'} />
       </View>
       <View style={s.grid}>
-        <Metric label="Lượt xem" value={compactNumber(n.views)} full={n.views} />
+        <Metric label="Lượt xem" value={countNumber(n.views)} full={n.views} />
         <Metric label="Lượt tim" value={compactNumber(n.likes)} full={n.likes} />
         <Metric label="Bình luận" value={compactNumber(n.comments)} full={n.comments} />
       </View>
@@ -175,19 +175,6 @@ function InsightCards({ insight: i, currency }: { insight: VideoInsight; currenc
           ) : (
             <Text style={ui.hint}>TikTok không có số thu nhập theo ngày cho video này.</Text>
           )}
-        </Card>
-      )}
-      {!!i.views?.length && (
-        <Card title="Lượt xem 7 ngày đầu" right={compactNumber(sum(i.views))}>
-          <RecentBars
-            days={i.views.map((d) => ({ date: d.date, revenue: d.value }))}
-            currency={currency}
-            today={today}
-            short
-            showByDefault="max"
-            format={(n) => fullNumber(n)}
-            title="Lượt xem theo ngày"
-          />
         </Card>
       )}
       {hasWatch && (

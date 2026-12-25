@@ -46,6 +46,12 @@ export function compactNumber(n: number | null | undefined) {
 
 export const fullNumber = (n: number) => groupVi(String(Math.round(n)));
 
+/** Chỉ rút gọn (N / Tr / T) khi lớn hơn `limit`, còn lại hiện đủ: 9.876 → "9.876" · 10.000 → "10.000" · 12.345 → "12,3 N" */
+export function countNumber(n: number | null | undefined, limit = 10_000) {
+  if (n == null || !Number.isFinite(n)) return '—';
+  return Math.abs(n) > limit ? compactNumber(n) : fullNumber(n);
+}
+
 const pad = (n: number) => String(n).padStart(2, '0');
 
 /** 'YYYY-MM-DD' → 'DD/MM/YYYY' */

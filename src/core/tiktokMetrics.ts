@@ -265,8 +265,9 @@ export const videosOfMonth = (data: ChannelData | undefined, month: string): Vid
  * nên số này tính trên TỔNG lượt xem → thấp hơn RPM trong app TikTok. null: thiếu thu nhập hoặc chưa có view.
  */
 export function videoRpm(v: VideoStat): number | null {
-  if (v.rewards == null || !v.views) return null;
-  return round((v.rewards / v.views) * 1000);
+  const { rewards, views } = videoCounts(v);
+  if (rewards == null || !views) return null;
+  return round((rewards / views) * 1000);
 }
 
 /** Video đăng chưa quá bấy nhiêu ngày: số theo ngày (7 ngày đầu) còn đổi, TikTok trễ 1–2 ngày */
@@ -288,16 +289,23 @@ export function setVideoInsight(data: ChannelData, videoId: string, insight: Vid
 }
 
 /**
- * Lượt xem / tim / bình luận nên hiện của video. Tim, bình luận: ưu tiên số của màn chi tiết (video_info) vì danh sách
- * video (reward_analytics_per_post) có thể trả 0 dù video có tim. Lượt xem: lấy số đọc gần đây hơn.
+ * Lượt xem / tim / bình luận / thu nhập nên hiện của video. Tim, bình luận: ưu tiên số của màn chi tiết (video_info) vì
+ * danh sách video (reward_analytics_per_post) có thể trả 0 dù video có tim. Lượt xem: lấy số đọc gần đây hơn.
+ * Thu nhập: danh sách là tổng tích luỹ, chỉ mới khi bấm làm mới; màn chi tiết đọc lại mỗi giờ nhưng chỉ có 7 ngày đầu
+ * (tổng 7 ngày đầu ≤ tổng tích luỹ). Số chi tiết đọc sau mà lớn hơn → số của danh sách đã cũ (vd. 1,15 $ trong khi
+ * biểu đồ đã có 1,15 + 0,03 $) → lấy số chi tiết. Video chưa vào danh sách Creator Rewards: chỉ có số chi tiết.
  */
 export function videoCounts(v: VideoStat) {
   const i = v.insight;
   const insightNewer = (v.insightAt ?? 0) > v.updatedAt;
+  const days = (i?.rewards ?? []).filter((d) => d.value != null);
+  const firstWeek = days.length ? round(days.reduce((s, d) => s + d.value!, 0)) : undefined;
   return {
     views: i?.plays != null && (insightNewer || v.views == null) ? i.plays : v.views,
     likes: i?.likes ?? v.likes,
     comments: i?.comments ?? v.comments,
+    rewards:
+      v.rewards == null ? firstWeek : insightNewer && firstWeek != null && firstWeek > v.rewards ? firstWeek : v.rewards,
   };
 }
 

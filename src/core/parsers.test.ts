@@ -302,13 +302,32 @@ describe('parseStudioResponses', () => {
       });
       const p = parseStudioResponses([vra('11', true), vra('12', false), vra('13', true, 7), { ...vra('14', true), body: { status_code: 0 } }], NOW);
       expect(p.checks).toEqual([
-        { id: '11', punished: true, title: 'Mới', publishedAt: (sec - 3600) * 1000, thumbUrl: 'https://p16-common-sign.tiktokcdn-eu.com/x.image' },
-        { id: '12', punished: false, title: 'Mới', publishedAt: (sec - 3600) * 1000, thumbUrl: 'https://p16-common-sign.tiktokcdn-eu.com/x.image' },
+        { id: '11', punished: true, title: 'Mới', publishedAt: (sec - 3600) * 1000, thumbUrl: 'https://p16-common-sign.tiktokcdn-eu.com/x.image', rewards: 0 },
+        { id: '12', punished: false, title: 'Mới', publishedAt: (sec - 3600) * 1000, thumbUrl: 'https://p16-common-sign.tiktokcdn-eu.com/x.image', rewards: 0 },
         // không thuộc Creator Rewards nhưng crp_analytics_data vẫn có cờ
-        { id: '13', punished: true, title: 'Mới', publishedAt: (sec - 3600) * 1000, thumbUrl: 'https://p16-common-sign.tiktokcdn-eu.com/x.image' },
+        { id: '13', punished: true, title: 'Mới', publishedAt: (sec - 3600) * 1000, thumbUrl: 'https://p16-common-sign.tiktokcdn-eu.com/x.image', rewards: 0 },
       ]);
       // không lẫn với doanh thu kênh (/m10n_center/reward_analytics)
       expect(p.daily).toEqual([]);
+
+      // Tổng thu nhập + RPM (rpm_integer / 100 như trang Studio) – số thật video 24/12 (26/12/2026); RPM 0 → không có
+      const withRpm = vra('15', false);
+      withRpm.body.crp_analytics_data = {
+        ...withRpm.body.crp_analytics_data,
+        total_rewards: usd(1.12),
+        rpm_metadata: { average_watch_time_sec: 11, rpm_integer: 89, watched_full_video_ratio: 0 },
+      } as typeof withRpm.body.crp_analytics_data;
+      const zeroRpm = vra('16', false);
+      zeroRpm.body.crp_analytics_data = {
+        ...zeroRpm.body.crp_analytics_data,
+        total_rewards: usd(21.02),
+        rpm_metadata: { rpm_integer: 0 },
+      } as typeof zeroRpm.body.crp_analytics_data;
+      const q = parseStudioResponses([withRpm, zeroRpm], NOW);
+      expect(q.checks?.map((c) => [c.id, c.rewards, c.rpm])).toEqual([
+        ['15', 1.12, 0.89],
+        ['16', 21.02, undefined],
+      ]);
     });
 
     it('tt-csrf-token trong body API user', () => {

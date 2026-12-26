@@ -1,6 +1,6 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
-import { videoCounts, videoRpm, videosOfMonth, type VideoStat } from '../../core';
+import { shownRpm, videoCounts, videosOfMonth, type VideoStat } from '../../core';
 import { ago, compactNumber, dateTime, money } from '../format';
 import { useTiktok } from '../store';
 import { thumbUri } from '../thumbs';
@@ -9,6 +9,16 @@ import { C, Pill, RADIUS, ui, type Tone } from './theme';
 
 /** Mỗi lần hiện thêm bấy nhiêu video */
 export const PAGE_SIZE = 10;
+
+/** RPM của TikTok (2 chữ số như Studio); số tự tính (video tháng trước TikTok không có RPM) → "≈ …"; không có → "—" */
+export const rpmText = (r: ReturnType<typeof shownRpm>, currency: string) =>
+  r ? `${money(r.value, currency, r.approx ? 4 : 2)}` : '—';
+
+/** Giải thích RPM – dùng chung cho danh sách video và màn chi tiết */
+export const RPM_NOTE =
+  'RPM là RPM của TikTok (trên lượt xem đủ điều kiện, như trang thu nhập của video trong Studio). TikTok chỉ có RPM ' +
+  'cho video còn mới: video đăng tháng này chưa có thì hiện —, video tháng trước hiện ≈ thu nhập ÷ tổng lượt xem × ' +
+  '1000 (thấp hơn RPM của TikTok vì tính cả lượt xem không đủ điều kiện).';
 
 export const VIDEO_STATUS: Record<VideoStat['status'], { text: string; tone: Tone }> = {
   eligible: { text: 'Đủ điều kiện', tone: 'ok' },
@@ -78,9 +88,8 @@ export function VideoList({
       ) : (
         <>
           <Text style={[ui.hint, s.note]}>
-            Lượt xem, thu nhập và RPM là tổng từ lúc đăng tới lần làm mới gần nhất ({ago(updated)}), không phải riêng trong
-            tháng – nên tổng ở đây khác doanh thu tháng. RPM = thu nhập ÷ lượt xem × 1000 (TikTok Studio web không có view
-            đủ điều kiện của từng video nên thấp hơn RPM trong app TikTok).
+            Lượt xem và thu nhập là tổng từ lúc đăng tới lần làm mới gần nhất ({ago(updated)}), không phải riêng trong
+            tháng – nên tổng ở đây khác doanh thu tháng. {RPM_NOTE}
           </Text>
           {videos.slice(0, shown).map((v, i) => (
             <VideoRow key={v.id} v={v} currency={cur} first={i === 0} onPress={onOpen && (() => onOpen(v.id))} />
@@ -98,7 +107,7 @@ export function VideoList({
 
 function VideoRow({ v, currency, first, onPress }: { v: VideoStat; currency: string; first: boolean; onPress?: () => void }) {
   const uri = thumbUri(v.thumbFile);
-  const rpm = videoRpm(v);
+  const rpm = shownRpm(v);
   const st = VIDEO_STATUS[v.status];
   const n = videoCounts(v);
   return (
@@ -125,7 +134,7 @@ function VideoRow({ v, currency, first, onPress }: { v: VideoStat; currency: str
           <View style={s.moneyRow}>
             <Text style={s.money}>{money(n.rewards, currency)}</Text>
             <Text style={ui.muted}>
-              RPM {rpm != null ? money(rpm, currency, 4) : '—'}
+              RPM {rpmText(rpm, currency)}
             </Text>
           </View>
         </View>

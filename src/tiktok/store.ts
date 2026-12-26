@@ -5,8 +5,7 @@ import {
   ChannelDataSchema,
   mergeParsed,
   monthKey,
-  pendingToCheck,
-  recentToReadInsight,
+  videosToCheck,
   setVideoInsight,
   TiktokStateSchema,
   type ParsedStudio,
@@ -50,8 +49,6 @@ const thumbsRunning = new Set<string>();
 const videoThumbsRunning = new Set<string>();
 /** Tài khoản đang kiểm tra sớm bài đăng mới (earlyCheck.ts) */
 const checksRunning = new Set<string>();
-/** Tài khoản đang tự đọc số chi tiết video 7 ngày gần nhất */
-const insightsRunning = new Set<string>();
 
 /** Mã tài khoản: 12 ký tự hex (TiktokIdSchema). Chỉ là mã nội bộ, không cần ngẫu nhiên mật mã. */
 const newId = () => Array.from({ length: 12 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
@@ -250,20 +247,20 @@ export const useTiktok = create<TiktokStore>((set, get) => {
   };
 
   /**
-   * Bài đăng mới chưa có trong danh sách Creator Rewards: hỏi API thu nhập của từng video xem đã bị loại chưa
-   * (earlyCheck.ts) – bị loại thì hiện ngay, không chờ 1–2 ngày. Chạy sau lần làm mới, qua proxy của tài khoản; lỗi
-   * thì lần làm mới sau kiểm tra lại.
+   * API thu nhập của từng video (earlyCheck.ts, video_reward_analytics) cho video đăng trong 7 ngày (videosToCheck),
+   * hoặc các video `only` (màn chi tiết vừa mở): bài đăng mới đã bị loại chưa (hiện ngay, không chờ 1–2 ngày), tổng thu
+   * nhập mới nhất và RPM của TikTok. Chạy sau lần làm mới, qua proxy của tài khoản; lỗi thì lần sau đọc lại.
    */
-  const runEarlyChecks = async (id: string) => {
+  const runEarlyChecks = async (id: string, only?: string[]) => {
     if (checksRunning.has(id)) return;
-    const todo = pendingToCheck(get().state?.data[id]);
+    const ids = only ?? videosToCheck(get().state?.data[id]).map((v) => v.id);
     const acc = account(id);
-    if (!todo.length || !acc) return;
+    if (!ids.length || !acc) return;
     checksRunning.add(id);
     try {
       const checks = await checkPendingVideos(
         id,
-        todo.map((v) => v.id),
+        ids,
         !!acc.proxyId,
         { stop: () => !account(id) },
       );
@@ -278,35 +275,6 @@ export const useTiktok = create<TiktokStore>((set, get) => {
       if (__DEV__) console.log(`[EarlyCheck] dừng: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       checksRunning.delete(id);
-    }
-  };
-
-  /**
-   * Tự đọc số chi tiết (insight – cùng API màn chi tiết video) của video đăng trong 7 ngày gần nhất
-   * (recentToReadInsight): thu nhập trong danh sách video của TikTok trễ hơn thu nhập theo ngày của từng video. Chạy sau
-   * lần làm mới, từng video một có giãn cách, chỉ gọi thẳng qua native + proxy của kho (fetchVideoInsightDirect) – không
-   * mở trang video. Không gọi thẳng được (chưa có tham số / TikTok trả rỗng) hoặc kho chưa gắn proxy → dừng, lần làm mới
-   * sau thử lại.
-   */
-  const runRecentInsights = async (id: string) => {
-    if (insightsRunning.has(id)) return;
-    const todo = recentToReadInsight(get().state?.data[id]);
-    const acc = account(id);
-    if (!todo.length || !acc) return;
-    insightsRunning.add(id);
-    try {
-      for (const v of todo) {
-        await new Promise<void>((r) => setTimeout(r, 400 + Math.random() * 800));
-        if (!account(id)) return;
-        const insight = await fetchVideoInsightDirect(id, v.id, !!acc.proxyId);
-        if (!insight) return;
-        update((s) => (s.data[id] ? { ...s, data: { ...s.data, [id]: setVideoInsight(s.data[id], v.id, insight) } } : s));
-      }
-    } catch (e) {
-      // Kho chưa gắn proxy → không gọi bằng IP thật
-      if (__DEV__) console.log(`[RecentInsights] dừng: ${e instanceof Error ? e.message : String(e)}`);
-    } finally {
-      insightsRunning.delete(id);
     }
   };
 
@@ -336,11 +304,10 @@ export const useTiktok = create<TiktokStore>((set, get) => {
       const knownKey = account(id)?.avatarKey;
       apply(id, r.parsed);
       // Lần mở trang: lưu tham số + mẫu URL để lần sau gọi thẳng (kể cả sau khi mở lại app – Keychain, studioCache.ts)
-      // …rồi kiểm tra sớm bài đăng mới có bị loại chưa (cần mẫu URL vừa lưu), rồi đọc số chi tiết video 7 ngày gần nhất
+      // …rồi đọc API thu nhập của video 7 ngày gần nhất: bị loại sớm, thu nhập mới nhất, RPM (cần mẫu URL vừa lưu)
       rememberInsightParams(id, r.insightParams)
         .then(() => rememberStudioTemplates(id, r.studioUrls))
-        .then(() => runEarlyChecks(id))
-        .then(() => runRecentInsights(id));
+        .then(() => runEarlyChecks(id));
       // Đã đọc đủ tới đầu tháng trước → các lần làm mới trong 1 ngày tới chỉ đọc tháng này (refetch.ts)
       if (plan?.postsFull && r.postsDone) markPostsFull(id);
       // Lần này không đọc API user (refetch.ts) → nhận diện avatar của kênh bằng mã ảnh đã lưu, không lấy bừa
@@ -702,6 +669,8 @@ export const useTiktok = create<TiktokStore>((set, get) => {
       if (r.kind === 'ok') {
         rememberInsightParams(f.id, r.params);
         update((s) => (s.data[f.id] ? { ...s, data: { ...s.data, [f.id]: setVideoInsight(s.data[f.id], f.video, r.data) } } : s));
+        // RPM + tổng thu nhập của TikTok ở API thu nhập của video (insight không có) – kho đã gắn proxy ở loadVideoInsight
+        runEarlyChecks(f.id, [f.video]);
       } else {
         if (r.kind === 'expired') {
           setStatus(f.id, 'expired', EXPIRED);

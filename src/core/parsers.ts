@@ -30,7 +30,8 @@ import type { DailyEarning, DailyViews, ParsedStudio, PostedVideo, RewardsCheck,
  *      Video có ngay khi đăng; reward_analytics_per_post chỉ có video sau khi TikTok xử lý số Creator Rewards (trễ
  *      1–2 ngày).
  *  - /tiktok/v1/creator/m10n_center/video_reward_analytics?video_id=ID&start_date=<giây>&end_date=<giây> (trang thu
- *      nhập của một video) → crp_analytics_data = { is_punished, daily_rewards[], total_rewards, rpm_metadata },
+ *      nhập của một video) → crp_analytics_data = { is_punished, daily_rewards[], total_rewards, rpm_metadata:
+ *      { rpm_integer (RPM × 100 – trang hiện rpm_integer / 100), average_watch_time_sec, … } },
  *      video_analytics_video_info = { publish_date_unix_time, video_name, video_thumbnail, views (trễ),
  *      video_analytics_programs: [{ m10n_program, is_punished }] }. Có ngay cả khi reward_analytics_per_post chưa có
  *      video (đã thử 23/12/2026: video đăng 1 giờ) → dùng để biết sớm bài đăng mới đã bị loại chưa. Không có mã video
@@ -212,6 +213,11 @@ function parseVideoRewardAnalytics(url: string, body: Obj, out: ParsedStudio) {
     ...(publishedSec != null && publishedSec > 0 ? { publishedAt: publishedSec * 1000 } : {}),
     ...(typeof thumb === 'string' && /^https:\/\//.test(thumb) && thumb.length <= 2000 ? { thumbUrl: thumb } : {}),
   };
+  const total = money(crp?.total_rewards);
+  if (total != null && total >= 0) check.rewards = total;
+  // RPM 0: TikTok không có số (video cũ hơn khoảng một tháng vẫn có thu nhập nhưng trả 0, đã thử 26/12/2026) → bỏ
+  const rpmInt = num(at(crp, 'rpm_metadata', 'rpm_integer'));
+  if (rpmInt != null && rpmInt > 0) check.rpm = rpmInt / 100;
   out.checks = [...(out.checks ?? []).filter((c) => c.id !== id), check];
 }
 

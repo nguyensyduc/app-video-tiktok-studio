@@ -52,7 +52,14 @@ RCT_EXPORT_MODULE();
     supported = YES;
   }
   // thumbsPath: thư mục ảnh bìa (đường dẫn tuyệt đối, đổi theo lần cài app) – JS ghép với tên file để hiện ảnh
-  return @{@"supported" : @(supported), @"thumbsPath" : [self thumbsDir].path ?: @""};
+  // appVersion / buildNumber: MARKETING_VERSION / CURRENT_PROJECT_VERSION của bản cài – hiện "1.0.1 (1)" trong app
+  NSDictionary *info = NSBundle.mainBundle.infoDictionary;
+  return @{
+    @"supported" : @(supported),
+    @"thumbsPath" : [self thumbsDir].path ?: @"",
+    @"appVersion" : info[@"CFBundleShortVersionString"] ?: @"",
+    @"buildNumber" : info[@"CFBundleVersion"] ?: @"",
+  };
 }
 
 - (NSDictionary *)getConstants

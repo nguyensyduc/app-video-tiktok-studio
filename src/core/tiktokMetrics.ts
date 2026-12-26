@@ -24,8 +24,15 @@ export const RECENT_DAYS = 5;
  * thái 'unknown'. Quá hạn mà vẫn chưa có → coi như không thuộc Creator Rewards, bỏ khỏi danh sách.
  */
 export const PENDING_POST_DAYS = 7;
-/** Mỗi lần làm mới kiểm tra sớm tối đa bấy nhiêu bài đăng đang chờ (mỗi bài một request) */
-export const MAX_EARLY_CHECKS = 10;
+/**
+ * Sau mỗi lần làm mới, đọc API thu nhập của từng video (video_reward_analytics) cho video đăng trong bấy nhiêu ngày:
+ * bài đăng mới đã bị loại chưa, tổng thu nhập mới nhất (danh sách video của TikTok trễ hơn) và RPM của TikTok.
+ */
+export const VIDEO_CHECK_DAYS = 7;
+/** Mỗi lần làm mới đọc tối đa bấy nhiêu video (mỗi video một request) */
+export const MAX_VIDEO_CHECKS = 15;
+/** Video đã có trong danh sách Creator Rewards: đọc lại sau bấy nhiêu lâu (bài đăng đang chờ: mọi lần làm mới) */
+export const VIDEO_CHECK_MAX_AGE_MS = 60 * 60_000;
 
 const pad = (n: number) => String(n).padStart(2, '0');
 /** 'YYYY-MM-DD' theo giờ máy */
@@ -154,12 +161,7 @@ export function mergeParsed(prev: ChannelData | undefined, parsed: ParsedStudio,
   for (const v of parsed.videos ?? []) {
     const old = videoById.get(v.id);
     // Ảnh bìa và thu nhập theo ngày (chỉ đọc khi bấm vào video) không có trong danh sách → giữ của lần trước
-    const next: VideoStat = { ...v, updatedAt: now };
-    if (old?.thumbFile) next.thumbFile = old.thumbFile;
-    if (old?.insight) {
-      next.insight = old.insight;
-      next.insightAt = old.insightAt;
-    }
+    const next: VideoStat = { ...v, ...keptFrom(old), updatedAt: now };
     delete (next as { thumbUrl?: string }).thumbUrl; // link đã ký, hết hạn sau vài giờ
     videoById.set(v.id, next);
   }
@@ -188,21 +190,25 @@ export function mergeParsed(prev: ChannelData | undefined, parsed: ParsedStudio,
       status: old && isPending(old) ? old.status : 'unknown',
       pending: true,
       ...counts,
+      ...keptFrom(old),
       updatedAt: now,
     };
-    if (old?.thumbFile) next.thumbFile = old.thumbFile;
-    if (old?.insight) {
-      next.insight = old.insight;
-      next.insightAt = old.insightAt;
-    }
     videoById.set(p.id, next);
   }
-  // Kiểm tra sớm (video_reward_analytics): bài đang chờ đã bị loại → 'disqualified' + vào danh sách video bị loại ngay;
-  // không bị phạt → 'eligible' như app TikTok hiện (vẫn pending: chưa có thu nhập). Không chờ danh sách Creator Rewards.
-  // Video đã có trong danh sách Creator Rewards thì theo danh sách đó.
+  // API thu nhập của từng video (video_reward_analytics): mọi video lưu tổng thu nhập + RPM của TikTok. Bài đang chờ
+  // đã bị loại → 'disqualified' + vào danh sách video bị loại ngay; không bị phạt → 'eligible' như app TikTok hiện
+  // (vẫn pending). Trạng thái video đã có trong danh sách Creator Rewards thì theo danh sách đó.
   for (const c of parsed.checks ?? []) {
-    const v = videoById.get(c.id);
-    if (!v || !isPending(v)) continue;
+    const found = videoById.get(c.id);
+    if (!found) continue;
+    const v: VideoStat = {
+      ...found,
+      checkedAt: now,
+      ...(c.rewards != null ? { checkRewards: c.rewards } : {}),
+      ...(c.rpm != null ? { tiktokRpm: c.rpm } : {}),
+    };
+    videoById.set(c.id, v);
+    if (!isPending(v)) continue;
     if (c.punished) {
       videoById.set(c.id, { ...v, status: 'disqualified', pending: true });
       const old = dq.get(c.id);
@@ -247,22 +253,30 @@ export function mergeParsed(prev: ChannelData | undefined, parsed: ParsedStudio,
 export const isPending = (v: Pick<VideoStat, 'pending' | 'status'>) => v.pending === true || v.status === 'unknown';
 
 /**
- * Bài đăng đang chờ cần kiểm tra sớm (mới nhất trước): chưa có kết quả, hoặc đang đủ điều kiện (TikTok có thể gắn cờ
- * sau). Video đã bị loại không kiểm tra lại.
+ * Video cần đọc API thu nhập (mới nhất trước): đăng trong VIDEO_CHECK_DAYS ngày, chưa bị loại; bài đăng đang chờ thì
+ * mọi lần (để biết sớm bị loại), video đã có trong danh sách Creator Rewards thì khi lần đọc trước đã quá 1 giờ.
  */
-export const pendingToCheck = (data: ChannelData | undefined, max = MAX_EARLY_CHECKS): VideoStat[] =>
+export const videosToCheck = (data: ChannelData | undefined, now = Date.now(), max = MAX_VIDEO_CHECKS): VideoStat[] =>
   (data?.videos ?? [])
-    .filter((v) => isPending(v) && v.status !== 'disqualified')
+    .filter((v) => v.publishedAt <= now && now - v.publishedAt < VIDEO_CHECK_DAYS * DAY && v.status !== 'disqualified')
+    .filter((v) => isPending(v) || v.checkedAt == null || now - v.checkedAt >= VIDEO_CHECK_MAX_AGE_MS)
     .sort((a, b) => b.publishedAt - a.publishedAt)
     .slice(0, max);
+
+/** Ảnh bìa, số chi tiết, kết quả API thu nhập của lần trước – danh sách video / bài đăng không có → giữ khi làm mới */
+function keptFrom(old: VideoStat | undefined): Partial<VideoStat> {
+  if (!old) return {};
+  const keys = ['thumbFile', 'insight', 'insightAt', 'checkedAt', 'checkRewards', 'tiktokRpm'] as const;
+  return Object.fromEntries(keys.filter((k) => old[k] != null).map((k) => [k, old[k]]));
+}
 
 /** Video đăng trong tháng `month` ('YYYY-MM', theo giờ máy như MonthPicker), mới nhất trước */
 export const videosOfMonth = (data: ChannelData | undefined, month: string): VideoStat[] =>
   (data?.videos ?? []).filter((v) => monthKey(v.publishedAt) === month).sort((a, b) => b.publishedAt - a.publishedAt);
 
 /**
- * RPM của video do app tự tính = thu nhập ÷ lượt xem × 1000. Studio web không có view đủ điều kiện của từng video
- * nên số này tính trên TỔNG lượt xem → thấp hơn RPM trong app TikTok. null: thiếu thu nhập hoặc chưa có view.
+ * RPM app tự tính = thu nhập ÷ TỔNG lượt xem × 1000 → thấp hơn RPM của TikTok (trên lượt xem đủ điều kiện, đã thử
+ * 26/12/2026: 0,51 so với 0,89 $). null: thiếu thu nhập hoặc chưa có view.
  */
 export function videoRpm(v: VideoStat): number | null {
   const { rewards, views } = videoCounts(v);
@@ -270,26 +284,21 @@ export function videoRpm(v: VideoStat): number | null {
   return round((rewards / views) * 1000);
 }
 
+/**
+ * RPM hiện cho video: RPM của TikTok nếu có. Không có: video đăng tháng này → null ("—"); video tháng trước → số tự
+ * tính (videoRpm), approx: true (hiện "≈"). TikTok chỉ trả RPM cho video còn mới (khoảng một tháng).
+ */
+export function shownRpm(v: VideoStat, now = Date.now()): { value: number; approx: boolean } | null {
+  if (v.tiktokRpm != null && v.tiktokRpm > 0) return { value: v.tiktokRpm, approx: false };
+  if (monthKey(v.publishedAt) === monthKey(now)) return null;
+  const own = videoRpm(v);
+  return own != null ? { value: own, approx: true } : null;
+}
+
 /** Video đăng chưa quá bấy nhiêu ngày: số theo ngày (7 ngày đầu) còn đổi, TikTok trễ 1–2 ngày */
 export const VIDEO_INSIGHT_YOUNG_DAYS = 10;
 /** Mở lại màn chi tiết video sau bấy nhiêu lâu thì đọc lại: video còn mới / video đã cũ (số theo ngày đã chốt) */
 export const VIDEO_INSIGHT_MAX_AGE_MS = { young: 60 * 60_000, old: 24 * 60 * 60_000 };
-
-/**
- * Sau mỗi lần làm mới, tự đọc số chi tiết (insight) của video đăng trong bấy nhiêu ngày gần nhất: thu nhập trong danh
- * sách video của TikTok trễ hơn thu nhập theo ngày của từng video (videoCounts lấy số lớn hơn), nên không chờ người dùng
- * mở màn chi tiết. Tối đa RECENT_INSIGHT_MAX video mỗi lần (mỗi video một request).
- */
-export const RECENT_INSIGHT_DAYS = 7;
-export const RECENT_INSIGHT_MAX = 15;
-
-/** Video cần tự đọc số chi tiết (mới nhất trước): đăng trong 7 ngày, chưa bị loại, số chi tiết chưa có hoặc đã cũ */
-export const recentToReadInsight = (data: ChannelData | undefined, now = Date.now(), max = RECENT_INSIGHT_MAX): VideoStat[] =>
-  (data?.videos ?? [])
-    .filter((v) => v.publishedAt <= now && now - v.publishedAt < RECENT_INSIGHT_DAYS * DAY)
-    .filter((v) => v.status !== 'disqualified' && needsVideoInsight(v, now))
-    .sort((a, b) => b.publishedAt - a.publishedAt)
-    .slice(0, max);
 
 /** Mở màn chi tiết video có cần đọc số liệu từ TikTok không (chưa có, hoặc đã cũ) */
 export function needsVideoInsight(v: VideoStat, now = Date.now()) {
@@ -307,10 +316,9 @@ export function setVideoInsight(data: ChannelData, videoId: string, insight: Vid
 /**
  * Lượt xem / tim / bình luận / thu nhập nên hiện của video. Tim, bình luận: ưu tiên số của màn chi tiết (video_info) vì
  * danh sách video (reward_analytics_per_post) có thể trả 0 dù video có tim. Lượt xem: lấy số đọc gần đây hơn.
- * Thu nhập: danh sách là tổng tích luỹ, màn chi tiết chỉ có 7 ngày đầu → tổng 7 ngày đầu ≤ tổng tích luỹ. Danh sách nhỏ
- * hơn tổng 7 ngày đầu → danh sách đang trễ (thử thật: danh sách 1,15 $ trong khi thu nhập theo ngày đã có 1,15 + 0,03 $;
- * làm mới lại vẫn 1,15 $) → lấy số lớn hơn, không theo lần đọc sau cùng. Video chưa vào danh sách Creator Rewards: chỉ
- * có số chi tiết.
+ * Thu nhập: số lớn nhất trong 3 nguồn – danh sách video (tổng, có thể trễ: thử thật 1,15 $ khi số theo ngày đã có
+ * 1,15 + 0,03 $), API thu nhập của video (tổng, mới hơn) và tổng 7 ngày đầu của màn chi tiết (≤ tổng). Cả 3 đều không
+ * giảm theo thời gian nên số lớn nhất là số mới nhất, không theo lần đọc sau cùng.
  */
 export function videoCounts(v: VideoStat) {
   const i = v.insight;
@@ -321,9 +329,15 @@ export function videoCounts(v: VideoStat) {
     views: i?.plays != null && (insightNewer || v.views == null) ? i.plays : v.views,
     likes: i?.likes ?? v.likes,
     comments: i?.comments ?? v.comments,
-    rewards: v.rewards == null ? firstWeek : firstWeek != null && firstWeek > v.rewards ? firstWeek : v.rewards,
+    rewards: maxOf(v.rewards, firstWeek, v.checkRewards),
   };
 }
+
+/** Số lớn nhất trong các số đã có; không có số nào → undefined */
+const maxOf = (...xs: (number | undefined)[]) => {
+  const ok = xs.filter((x): x is number => x != null);
+  return ok.length ? Math.max(...ok) : undefined;
+};
 
 /** 'YYYY-MM-DD' ± n ngày */
 export function shiftDate(date: string, days: number) {

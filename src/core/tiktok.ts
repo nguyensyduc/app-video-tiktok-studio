@@ -141,6 +141,15 @@ export const VideoStatSchema = z.object({
   insight: VideoInsightSchema.optional(),
   /** Lúc đọc insight */
   insightAt: z.number().optional(),
+  /** Lần đọc gần nhất API thu nhập của video (video_reward_analytics) */
+  checkedAt: z.number().optional(),
+  /** Tổng thu nhập theo API thu nhập của video – thường mới hơn `rewards` của danh sách video */
+  checkRewards: z.number().min(0).optional(),
+  /**
+   * RPM của TikTok như trang thu nhập của video trong Studio (trên lượt xem đủ điều kiện). Không có: TikTok không trả
+   * (video cũ hơn khoảng một tháng / chưa có số) hoặc chưa đọc.
+   */
+  tiktokRpm: z.number().min(0).optional(),
 });
 export type VideoStat = z.infer<typeof VideoStatSchema>;
 
@@ -237,6 +246,10 @@ export interface RewardsCheck {
   publishedAt?: number;
   /** Link ảnh bìa đã ký, hết hạn sau vài giờ – không lưu */
   thumbUrl?: string;
+  /** Tổng thu nhập từ lúc đăng (crp_analytics_data.total_rewards) – mới hơn số của danh sách video */
+  rewards?: number;
+  /** RPM của TikTok (rpm_metadata.rpm_integer / 100, trên lượt xem đủ điều kiện). Không có: TikTok trả 0 / không trả */
+  rpm?: number;
 }
 
 /** Một bài đăng trong danh sách bài đăng của Studio (item_list): chưa có thu nhập / trạng thái Creator Rewards */

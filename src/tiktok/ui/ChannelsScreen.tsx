@@ -4,7 +4,7 @@ import { computeStats } from '../../core';
 import { compactNumber, money } from '../format';
 import { LoginModal } from '../LoginModal';
 import { VideoInsightFetcher } from '../VideoInsightFetcher';
-import { multiAccountSupported, storeIdOf } from '../native';
+import { appVersionLabel, multiAccountSupported, storeIdOf } from '../native';
 import { useTiktok } from '../store';
 import { StudioRefresher } from '../StudioRefresher';
 import { ChannelDetail } from './ChannelDetail';
@@ -93,10 +93,12 @@ export function ChannelsScreen() {
 
   return (
     <>
-      <ScrollView
-        scrollEnabled={!dragging}
-        contentContainerStyle={s.content}
-        refreshControl={<RefreshControl refreshing={false} onRefresh={() => refreshAll()} tintColor={C.text2} />}>
+      <View style={s.header}>
+        {!!appVersionLabel && (
+          <Text style={[ui.hint, s.version]} selectable>
+            Phiên bản {appVersionLabel}
+          </Text>
+        )}
         <View style={s.titleRow}>
           <Text style={s.h1}>Kênh TikTok · Creator Rewards</Text>
           {anyBusy && <ActivityIndicator size="small" color={C.text2} accessibilityLabel="Đang cập nhật" />}
@@ -113,7 +115,11 @@ export function ChannelsScreen() {
           />
           <Btn small kind="primary" label="+ Proxy" accessibilityLabel="Thêm proxy" onPress={openAddProxy} />
         </View>
-
+      </View>
+      <ScrollView
+        scrollEnabled={!dragging}
+        contentContainerStyle={s.content}
+        refreshControl={<RefreshControl refreshing={false} onRefresh={() => refreshAll()} tintColor={C.text2} />}>
         {accounts.length > 0 && (
           <View style={s.summary}>
             <View style={s.sumItem}>
@@ -278,9 +284,12 @@ function StudioHost() {
 }
 
 const s = StyleSheet.create({
+  header: {
+    paddingHorizontal: 16
+  },
   loading: { flex: 1, alignItems: 'center', justifyContent: 'center' },
   content: { padding: 16, gap: 12, paddingBottom: 32 },
-  titleRow: { flexDirection: 'row', alignItems: 'center', gap: 8 },
+  titleRow: { flexDirection: 'row', alignItems: 'center', gap: 8, marginBottom: 8 },
   h1: { flex: 1, color: C.text, fontSize: 18, fontWeight: '700' },
   toolbar: { flexDirection: 'row', alignItems: 'center', gap: 8, flexWrap: 'wrap' },
   spacer: { flex: 1 },
@@ -313,4 +322,5 @@ const s = StyleSheet.create({
   center: { textAlign: 'center' },
   emptyBtn: { marginTop: 8, alignSelf: 'stretch' },
   foot: { marginTop: 4 },
+  version: { marginTop: 8, fontSize: 14, marginBottom: 8 },
 });

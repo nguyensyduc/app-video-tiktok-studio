@@ -3,13 +3,14 @@ import {
   computeStats,
   mergeParsed,
   needsVideoInsight,
-  recentToReadInsight,
-  RECENT_INSIGHT_MAX,
+  MAX_VIDEO_CHECKS,
+  shownRpm,
   PENDING_POST_DAYS,
-  pendingToCheck,
+  videosToCheck,
   revenueWindow,
   setVideoInsight,
   shiftDate,
+  VIDEO_CHECK_MAX_AGE_MS,
   VIDEO_INSIGHT_MAX_AGE_MS,
   videoCounts,
   videoRpm,
@@ -317,14 +318,14 @@ describe('danh sách video theo tháng', () => {
       // Đủ điều kiện nhưng chưa có thu nhập (chưa vào danh sách Creator Rewards)
       expect(r.videos.find((v) => v.id === 'q')?.rewards).toBeUndefined();
       expect(r.disqualified).toEqual([{ id: 'p', title: 'p', url: 'https://www.tiktok.com/video/p', publishedAt: now - 3600, disqualifiedAt: now }]);
-      expect(pendingToCheck(r).map((v) => v.id)).toEqual(['q']);
+      expect(videosToCheck(r, now).map((v) => v.id)).toEqual(['q']); // cr vừa đọc, p đã bị loại
 
       // Làm mới sau: bài đăng vẫn chờ → giữ Bị loại / Đủ điều kiện (vẫn kiểm tra lại video đủ điều kiện); danh sách
       // Creator Rewards có video → theo danh sách, giữ ngày bị loại
       const again = mergeParsed(r, { daily: [], posts: [post('p', now - 3600), post('q', now - 7200)] }, now + 60_000);
       expect(again.videos.find((v) => v.id === 'p')?.status).toBe('disqualified');
       expect(again.videos.find((v) => v.id === 'q')).toMatchObject({ status: 'eligible', pending: true });
-      expect(pendingToCheck(again).map((v) => v.id)).toEqual(['q']);
+      expect(videosToCheck(again, now + 60_000).map((v) => v.id)).toEqual(['q']);
       // Đủ điều kiện rồi TikTok gắn cờ sau → Bị loại
       const flagged = mergeParsed(again, { daily: [], checks: [{ id: 'q', punished: true }] }, now + 90_000);
       expect(flagged.videos.find((v) => v.id === 'q')?.status).toBe('disqualified');
@@ -349,7 +350,7 @@ describe('danh sách video theo tháng', () => {
 
     it('bản lưu cũ: unknown không có cờ pending vẫn coi là bài đang chờ', () => {
       const old = { ...empty, videos: [{ ...pv('p', now - 3600), status: 'unknown' as const, updatedAt: now - 1000 }] };
-      expect(pendingToCheck(old).map((v) => v.id)).toEqual(['p']);
+      expect(videosToCheck(old, now).map((v) => v.id)).toEqual(['p']);
       expect(mergeParsed(old, { daily: [] }, now + PENDING_POST_DAYS * DAY).videos).toEqual([]);
     });
 
@@ -430,25 +431,51 @@ describe('số liệu chi tiết của video', () => {
     expect(videoCounts(v).rewards).toBeUndefined();
   });
 
-  it('tự đọc số chi tiết: video 7 ngày gần nhất, chưa bị loại, số chi tiết chưa có / đã cũ; mới nhất trước', () => {
+  it('đọc API thu nhập: video 7 ngày, chưa bị loại; bài đang chờ mọi lần, video khác khi đã quá 1 giờ; mới nhất trước', () => {
     const mk = (id: string, publishedAt: number, extra: Partial<VideoStat> = {}) => ({ ...video(publishedAt, extra), id });
     const data: ChannelData = {
       ...empty,
       videos: [
         mk('1', now - 8 * DAY), // quá 7 ngày
-        mk('2', now - 2 * DAY),
+        mk('2', now - 2 * DAY), // chưa đọc lần nào
         mk('3', now - DAY, { status: 'disqualified' }),
-        mk('4', now - 3 * 3_600_000, { status: 'unknown', pending: true }), // bài đăng mới chưa vào danh sách
-        mk('5', now - DAY, { insight, insightAt: now - 10 * 60_000 }), // vừa đọc 10 phút trước
-        mk('6', now - DAY, { insight, insightAt: now - VIDEO_INSIGHT_MAX_AGE_MS.young }), // đã cũ
+        mk('4', now - 3 * 3_600_000, { status: 'unknown', pending: true, checkedAt: now - 60_000 }), // đang chờ: mọi lần
+        mk('5', now - DAY, { checkedAt: now - 10 * 60_000 }), // vừa đọc 10 phút trước
+        mk('6', now - DAY - 1, { checkedAt: now - VIDEO_CHECK_MAX_AGE_MS }), // đã quá 1 giờ
         mk('7', now + 3_600_000), // hẹn giờ (tương lai)
       ],
     };
-    expect(recentToReadInsight(data, now).map((v) => v.id)).toEqual(['4', '6', '2']);
+    expect(videosToCheck(data, now).map((v) => v.id)).toEqual(['4', '6', '2']);
     const many: ChannelData = { ...empty, videos: Array.from({ length: 30 }, (_, k) => mk(String(100 + k), now - k * 3_600_000)) };
-    expect(recentToReadInsight(many, now)).toHaveLength(RECENT_INSIGHT_MAX);
-    expect(recentToReadInsight(many, now)[0].id).toBe('100');
-    expect(recentToReadInsight(undefined, now)).toEqual([]);
+    expect(videosToCheck(many, now)).toHaveLength(MAX_VIDEO_CHECKS);
+    expect(videosToCheck(many, now)[0].id).toBe('100');
+    expect(videosToCheck(undefined, now)).toEqual([]);
+  });
+
+  it('API thu nhập: lưu tổng thu nhập + RPM TikTok cho cả video đã có trong danh sách; làm mới danh sách vẫn giữ', () => {
+    // Số thật @user4782563425832 (26/12/2026): video 24/12 danh sách 1,12 $, API 1,12 $, RPM TikTok 0,89 $
+    const id = '7722836211366251798';
+    const pv = (publishedAt: number, extra: Partial<VideoStat>) => ({ id, title: 'v', publishedAt, status: 'eligible' as const, ...extra });
+    const first = mergeParsed(undefined, { daily: [], videos: [pv(now - DAY, { rewards: 1.05, views: 2202 })] }, now - 60_000);
+    const checked = mergeParsed(first, { daily: [], checks: [{ id, punished: false, rewards: 1.12, rpm: 0.89 }] }, now);
+    expect(checked.videos[0]).toMatchObject({ status: 'eligible', checkRewards: 1.12, tiktokRpm: 0.89, checkedAt: now });
+    expect(checked.videos[0].pending).toBeUndefined();
+    expect(videoCounts(checked.videos[0]).rewards).toBe(1.12); // danh sách trễ 1,05 → lấy số lớn hơn
+    const again = mergeParsed(checked, { daily: [], videos: [pv(now - DAY, { rewards: 1.05, views: 2300 })] }, now + 60_000);
+    expect(again.videos[0]).toMatchObject({ checkRewards: 1.12, tiktokRpm: 0.89, checkedAt: now, views: 2300 });
+    // Không có RPM lần này (TikTok trả 0) → giữ RPM lần trước
+    const noRpm = mergeParsed(again, { daily: [], checks: [{ id, punished: false, rewards: 1.2 }] }, now + 120_000);
+    expect(noRpm.videos[0]).toMatchObject({ checkRewards: 1.2, tiktokRpm: 0.89 });
+  });
+
+  it('RPM hiện: của TikTok nếu có; không có → tháng này "—", tháng trước ≈ tự tính', () => {
+    const thisMonth = video(at('2026-12-05T10:00'), { rewards: 1, views: 2000 });
+    const lastMonth = video(at('2026-11-10T10:00'), { rewards: 21.02, views: 18791 });
+    expect(shownRpm({ ...thisMonth, tiktokRpm: 0.89 }, now)).toEqual({ value: 0.89, approx: false });
+    expect(shownRpm(thisMonth, now)).toBeNull();
+    expect(shownRpm(lastMonth, now)).toEqual({ value: 1.1186, approx: true });
+    expect(shownRpm({ ...lastMonth, tiktokRpm: 1.5 }, now)).toEqual({ value: 1.5, approx: false });
+    expect(shownRpm({ ...lastMonth, views: 0 }, now)).toBeNull();
   });
 
   it('setVideoInsight lưu vào đúng video; làm mới sau đó vẫn giữ', () => {

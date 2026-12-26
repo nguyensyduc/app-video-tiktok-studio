@@ -7,7 +7,9 @@ import { NativeModules } from 'react-native';
  */
 type NativeDataStore = {
   supported?: boolean;
-  getConstants?: () => { supported?: boolean };
+  appVersion?: string;
+  buildNumber?: string;
+  getConstants?: () => { supported?: boolean; appVersion?: string; buildNumber?: string };
   hasSession(uuid: string): Promise<boolean>;
   remove(uuid: string): Promise<boolean>;
   applyProxy(uuid: string, config: NativeProxyConfig | null): Promise<boolean>;
@@ -47,6 +49,16 @@ const N: NativeDataStore | undefined = NativeModules.TTDataStore;
 
 /** iOS 17+: mỗi tài khoản một kho cookie riêng → dùng được nhiều tài khoản */
 export const multiAccountSupported = !!(N?.getConstants?.().supported ?? N?.supported);
+
+const constants = N?.getConstants?.() ?? N;
+
+/**
+ * Version của bản cài, như Cài đặt iOS hiện: "1.0.1 (1)" (MARKETING_VERSION + CURRENT_PROJECT_VERSION trong Xcode).
+ * Rỗng: bản native cũ chưa có hằng số này (build lại bằng Xcode).
+ */
+export const appVersionLabel = constants?.appVersion
+  ? `${constants.appVersion}${constants.buildNumber ? ` (${constants.buildNumber})` : ''}`
+  : '';
 
 /** Mã tài khoản 12 ký tự hex → UUID cố định cho WKWebsiteDataStore */
 export const storeIdOf = (accountId: string) => `00000000-0000-4000-8000-${accountId}`;

@@ -1,13 +1,13 @@
 import React, { useEffect, useState } from 'react';
 import { ActivityIndicator, Image, Pressable, ScrollView, StyleSheet, Text, View } from 'react-native';
 import Svg, { Line, Path } from 'react-native-svg';
-import { dateKey, needsVideoInsight, videoCounts, videoRpm, type VideoInsight, type VideoShare, type VideoStat } from '../../core';
+import { dateKey, needsVideoInsight, shownRpm, videoCounts, type VideoInsight, type VideoShare, type VideoStat } from '../../core';
 import { ago, compactNumber, countNumber, dateTime, duration, fullNumber, money, percent } from '../format';
 import { useTiktok } from '../store';
 import { thumbUri } from '../thumbs';
 import { RecentBars } from './RecentBars';
 import { Btn, C, Pill, RADIUS, RADIUS_SM, ui } from './theme';
-import { VIDEO_STATUS } from './VideoList';
+import { RPM_NOTE, rpmText, VIDEO_STATUS } from './VideoList';
 
 /** Tên nguồn lượt xem của TikTok → tiếng Việt (như app TikTok tiếng Việt) */
 const TRAFFIC: Record<string, string> = {
@@ -55,9 +55,8 @@ export function VideoDetail({ accountId, videoId, onBack }: { accountId: string;
           <LoadState v={v} accountId={accountId} />
           {v.insight && <InsightCards insight={v.insight} currency={cur} />}
           <Text style={ui.hint}>
-            Thu nhập và RPM là tổng từ lúc đăng tới lần đọc số gần nhất ({ago(Math.max(v.updatedAt, v.insightAt ?? 0))}).
-            RPM = thu nhập ÷ lượt xem × 1000 (TikTok Studio web không có view đủ điều kiện của từng video nên thấp hơn RPM
-            trong app TikTok). Thu nhập theo ngày chỉ có cho 7 ngày đầu sau khi đăng; TikTok chia ngày theo giờ UTC (chậm
+            Thu nhập là tổng từ lúc đăng tới lần đọc số gần nhất (
+            {ago(Math.max(v.updatedAt, v.insightAt ?? 0, v.checkedAt ?? 0))}). {RPM_NOTE} Thu nhập theo ngày chỉ có cho 7 ngày đầu sau khi đăng; TikTok chia ngày theo giờ UTC (chậm
             hơn giờ Việt Nam 7 tiếng) nên ngày đầu có thể sớm hơn ngày đăng.
           </Text>
         </ScrollView>
@@ -68,7 +67,7 @@ export function VideoDetail({ accountId, videoId, onBack }: { accountId: string;
 
 function Summary({ v, currency }: { v: VideoStat; currency: string }) {
   const uri = thumbUri(v.thumbFile);
-  const rpm = videoRpm(v);
+  const rpm = shownRpm(v);
   const st = VIDEO_STATUS[v.status];
   const n = videoCounts(v);
   const i = v.insight;
@@ -90,7 +89,7 @@ function Summary({ v, currency }: { v: VideoStat; currency: string }) {
       </View>
       <View style={s.grid}>
         <Metric label="Thu nhập" value={money(n.rewards, currency)} />
-        <Metric label="RPM" value={rpm != null ? money(rpm, currency, 4) : '—'} />
+        <Metric label="RPM" value={rpmText(rpm, currency)} />
       </View>
       <View style={s.grid}>
         <Metric label="Lượt xem" value={countNumber(n.views)} full={n.views} />

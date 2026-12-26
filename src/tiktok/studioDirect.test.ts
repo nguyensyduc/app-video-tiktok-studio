@@ -195,6 +195,18 @@ describe('refreshDirect', () => {
     expect(calls()).toEqual(expect.arrayContaining(['user', 'all_programs']));
   });
 
+  it('mẫu URL lưu lúc trang đang ở trang 4 → vẫn đọc từ trang đầu (video mới nhất), rồi trang 2', async () => {
+    const urls = PAGE_URLS.map((u) => u.replace(/page=0$/, 'page=4'));
+    await rememberStudioTemplates(ID, urls, NOW - 3_600_000);
+    const r = await refreshDirect(ID, plan(), true, { now: () => NOW, wait: noWait });
+    const pagesRead = mockNative.studioGet.mock.calls
+      .map((c) => String(c[0]))
+      .filter((u) => u.includes('reward_analytics_per_post'))
+      .map((u) => /[?&]page=(\d+)/.exec(u)?.[1]);
+    expect(pagesRead).toEqual(['0', '2']);
+    expect(r!.postsDone).toBe(true);
+  });
+
   it('hết video (has_more false) ở trang đầu → không đọc trang 2', async () => {
     pages['0'] = { status_code: 0, has_more: false, video_analytics_video_list: [video(1)] };
     const r = await refreshDirect(ID, plan(), true, { now: () => NOW, wait: noWait });

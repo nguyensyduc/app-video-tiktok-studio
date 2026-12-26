@@ -184,7 +184,9 @@ export async function refreshDirect(
     if (!t.posts) return false;
     delay += between(120, 500);
     await wait(delay);
-    let j = await get(studioUrl(PATHS.posts, t.posts));
+    // Mẫu URL giữ số trang của lần trang Studio gọi sau cùng (vd. page=4 khi trang đã cuộn) → luôn bắt đầu từ trang đầu,
+    // không thì 10 video mới nhất không bao giờ được đọc lại khi gọi thẳng (đã gặp 26/12/2026: thu nhập video mới đứng yên)
+    let j = await get(studioUrl(PATHS.posts, withParam(t.posts, 'page', '0')));
     // Trang đánh số từ 1, page=0 và page=1 cùng là trang đầu → tiếp theo là trang 2 (như captureScript)
     for (let page = 2; ; page++) {
       const list = Array.isArray(j.video_analytics_video_list) ? (j.video_analytics_video_list as unknown[]) : [];

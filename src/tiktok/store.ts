@@ -6,6 +6,7 @@ import {
   mergeParsed,
   monthKey,
   pendingToCheck,
+  recentToReadInsight,
   setVideoInsight,
   TiktokStateSchema,
   type ParsedStudio,
@@ -48,6 +49,8 @@ const thumbsRunning = new Set<string>();
 const videoThumbsRunning = new Set<string>();
 /** Tài khoản đang kiểm tra sớm bài đăng mới (earlyCheck.ts) */
 const checksRunning = new Set<string>();
+/** Tài khoản đang tự đọc số chi tiết video 7 ngày gần nhất */
+const insightsRunning = new Set<string>();
 
 /** Mã tài khoản: 12 ký tự hex (TiktokIdSchema). Chỉ là mã nội bộ, không cần ngẫu nhiên mật mã. */
 const newId = () => Array.from({ length: 12 }, () => Math.floor(Math.random() * 16).toString(16)).join('');
@@ -277,6 +280,35 @@ export const useTiktok = create<TiktokStore>((set, get) => {
     }
   };
 
+  /**
+   * Tự đọc số chi tiết (insight – cùng API màn chi tiết video) của video đăng trong 7 ngày gần nhất
+   * (recentToReadInsight): thu nhập trong danh sách video của TikTok trễ hơn thu nhập theo ngày của từng video. Chạy sau
+   * lần làm mới, từng video một có giãn cách, chỉ gọi thẳng qua native + proxy của kho (fetchVideoInsightDirect) – không
+   * mở trang video. Không gọi thẳng được (chưa có tham số / TikTok trả rỗng) hoặc kho chưa gắn proxy → dừng, lần làm mới
+   * sau thử lại.
+   */
+  const runRecentInsights = async (id: string) => {
+    if (insightsRunning.has(id)) return;
+    const todo = recentToReadInsight(get().state?.data[id]);
+    const acc = account(id);
+    if (!todo.length || !acc) return;
+    insightsRunning.add(id);
+    try {
+      for (const v of todo) {
+        await new Promise<void>((r) => setTimeout(r, 400 + Math.random() * 800));
+        if (!account(id)) return;
+        const insight = await fetchVideoInsightDirect(id, v.id, !!acc.proxyId);
+        if (!insight) return;
+        update((s) => (s.data[id] ? { ...s, data: { ...s.data, [id]: setVideoInsight(s.data[id], v.id, insight) } } : s));
+      }
+    } catch (e) {
+      // Kho chưa gắn proxy → không gọi bằng IP thật
+      if (__DEV__) console.log(`[RecentInsights] dừng: ${e instanceof Error ? e.message : String(e)}`);
+    } finally {
+      insightsRunning.delete(id);
+    }
+  };
+
   const markPostsFull = (id: string) =>
     update((s) => (s.data[id] ? { ...s, data: { ...s.data, [id]: { ...s.data[id], postsFullAt: Date.now() } } } : s));
 
@@ -303,10 +335,11 @@ export const useTiktok = create<TiktokStore>((set, get) => {
       const knownKey = account(id)?.avatarKey;
       apply(id, r.parsed);
       // Lần mở trang: lưu tham số + mẫu URL để lần sau gọi thẳng (kể cả sau khi mở lại app – Keychain, studioCache.ts)
-      // …rồi kiểm tra sớm bài đăng mới có bị loại chưa (cần mẫu URL vừa lưu)
+      // …rồi kiểm tra sớm bài đăng mới có bị loại chưa (cần mẫu URL vừa lưu), rồi đọc số chi tiết video 7 ngày gần nhất
       rememberInsightParams(id, r.insightParams)
         .then(() => rememberStudioTemplates(id, r.studioUrls))
-        .then(() => runEarlyChecks(id));
+        .then(() => runEarlyChecks(id))
+        .then(() => runRecentInsights(id));
       // Đã đọc đủ tới đầu tháng trước → các lần làm mới trong 1 ngày tới chỉ đọc tháng này (refetch.ts)
       if (plan?.postsFull && r.postsDone) markPostsFull(id);
       // Lần này không đọc API user (refetch.ts) → nhận diện avatar của kênh bằng mã ảnh đã lưu, không lấy bừa

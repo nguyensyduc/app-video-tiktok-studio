@@ -3,6 +3,8 @@ import {
   computeStats,
   mergeParsed,
   needsVideoInsight,
+  recentToReadInsight,
+  RECENT_INSIGHT_MAX,
   PENDING_POST_DAYS,
   pendingToCheck,
   revenueWindow,
@@ -397,7 +399,7 @@ describe('số liệu chi tiết của video', () => {
     expect(videoCounts({ ...v, insight, insightAt: now - 1 }).views).toBe(1118);
   });
 
-  it('thu nhập: danh sách cũ hơn biểu đồ 7 ngày đầu → lấy tổng biểu đồ (1,15 $ → 1,18 $), RPM theo số đó', () => {
+  it('thu nhập: danh sách nhỏ hơn tổng 7 ngày đầu (danh sách trễ) → lấy tổng 7 ngày đầu (1,15 $ → 1,18 $), RPM theo số đó', () => {
     // Số thật @user4782563425832, video 7722130796496047382: danh sách đọc lúc TikTok mới có ngày 23/12
     const days = [
       { date: '2026-12-22', value: 0 },
@@ -409,8 +411,10 @@ describe('số liệu chi tiết của video', () => {
     expect(videoCounts(v).rewards).toBe(1.15);
     expect(videoCounts({ ...v, insight: { rewards: days }, insightAt: now + 1 }).rewards).toBe(1.18);
     expect(videoRpm({ ...v, insight: { rewards: days }, insightAt: now + 1 })).toBe(1.18);
-    // Làm mới danh sách sau đó: số danh sách mới hơn → theo danh sách
-    expect(videoCounts({ ...v, rewards: 1.18, insight: { rewards: days }, insightAt: now - 1 }).rewards).toBe(1.18);
+    // Làm mới danh sách sau đó mà TikTok vẫn trả 1,15 $ (danh sách trễ) → vẫn 1,18 $, không quay về 1,15 $
+    expect(videoCounts({ ...v, insight: { rewards: days }, insightAt: now - 1 }).rewards).toBe(1.18);
+    // Danh sách đã có thu nhập sau 7 ngày đầu → lớn hơn → theo danh sách
+    expect(videoCounts({ ...v, rewards: 1.5, insight: { rewards: days }, insightAt: now + 1 }).rewards).toBe(1.5);
   });
 
   it('thu nhập: video cũ có thu nhập sau 7 ngày đầu → giữ tổng của danh sách dù biểu đồ đọc sau', () => {
@@ -424,6 +428,27 @@ describe('số liệu chi tiết của video', () => {
     expect(videoCounts({ ...v, insight: { rewards: [{ date: '2026-12-24', value: 0.17 }] }, insightAt: now + 1 }).rewards).toBe(0.17);
     expect(videoCounts({ ...v, insight: { rewards: [{ date: '2026-12-24', value: null }] }, insightAt: now + 1 }).rewards).toBeUndefined();
     expect(videoCounts(v).rewards).toBeUndefined();
+  });
+
+  it('tự đọc số chi tiết: video 7 ngày gần nhất, chưa bị loại, số chi tiết chưa có / đã cũ; mới nhất trước', () => {
+    const mk = (id: string, publishedAt: number, extra: Partial<VideoStat> = {}) => ({ ...video(publishedAt, extra), id });
+    const data: ChannelData = {
+      ...empty,
+      videos: [
+        mk('1', now - 8 * DAY), // quá 7 ngày
+        mk('2', now - 2 * DAY),
+        mk('3', now - DAY, { status: 'disqualified' }),
+        mk('4', now - 3 * 3_600_000, { status: 'unknown', pending: true }), // bài đăng mới chưa vào danh sách
+        mk('5', now - DAY, { insight, insightAt: now - 10 * 60_000 }), // vừa đọc 10 phút trước
+        mk('6', now - DAY, { insight, insightAt: now - VIDEO_INSIGHT_MAX_AGE_MS.young }), // đã cũ
+        mk('7', now + 3_600_000), // hẹn giờ (tương lai)
+      ],
+    };
+    expect(recentToReadInsight(data, now).map((v) => v.id)).toEqual(['4', '6', '2']);
+    const many: ChannelData = { ...empty, videos: Array.from({ length: 30 }, (_, k) => mk(String(100 + k), now - k * 3_600_000)) };
+    expect(recentToReadInsight(many, now)).toHaveLength(RECENT_INSIGHT_MAX);
+    expect(recentToReadInsight(many, now)[0].id).toBe('100');
+    expect(recentToReadInsight(undefined, now)).toEqual([]);
   });
 
   it('setVideoInsight lưu vào đúng video; làm mới sau đó vẫn giữ', () => {

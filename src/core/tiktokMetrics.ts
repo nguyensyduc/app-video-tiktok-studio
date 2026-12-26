@@ -275,6 +275,22 @@ export const VIDEO_INSIGHT_YOUNG_DAYS = 10;
 /** Mở lại màn chi tiết video sau bấy nhiêu lâu thì đọc lại: video còn mới / video đã cũ (số theo ngày đã chốt) */
 export const VIDEO_INSIGHT_MAX_AGE_MS = { young: 60 * 60_000, old: 24 * 60 * 60_000 };
 
+/**
+ * Sau mỗi lần làm mới, tự đọc số chi tiết (insight) của video đăng trong bấy nhiêu ngày gần nhất: thu nhập trong danh
+ * sách video của TikTok trễ hơn thu nhập theo ngày của từng video (videoCounts lấy số lớn hơn), nên không chờ người dùng
+ * mở màn chi tiết. Tối đa RECENT_INSIGHT_MAX video mỗi lần (mỗi video một request).
+ */
+export const RECENT_INSIGHT_DAYS = 7;
+export const RECENT_INSIGHT_MAX = 15;
+
+/** Video cần tự đọc số chi tiết (mới nhất trước): đăng trong 7 ngày, chưa bị loại, số chi tiết chưa có hoặc đã cũ */
+export const recentToReadInsight = (data: ChannelData | undefined, now = Date.now(), max = RECENT_INSIGHT_MAX): VideoStat[] =>
+  (data?.videos ?? [])
+    .filter((v) => v.publishedAt <= now && now - v.publishedAt < RECENT_INSIGHT_DAYS * DAY)
+    .filter((v) => v.status !== 'disqualified' && needsVideoInsight(v, now))
+    .sort((a, b) => b.publishedAt - a.publishedAt)
+    .slice(0, max);
+
 /** Mở màn chi tiết video có cần đọc số liệu từ TikTok không (chưa có, hoặc đã cũ) */
 export function needsVideoInsight(v: VideoStat, now = Date.now()) {
   if (!v.insight || v.insightAt == null) return true;
@@ -291,9 +307,10 @@ export function setVideoInsight(data: ChannelData, videoId: string, insight: Vid
 /**
  * Lượt xem / tim / bình luận / thu nhập nên hiện của video. Tim, bình luận: ưu tiên số của màn chi tiết (video_info) vì
  * danh sách video (reward_analytics_per_post) có thể trả 0 dù video có tim. Lượt xem: lấy số đọc gần đây hơn.
- * Thu nhập: danh sách là tổng tích luỹ, chỉ mới khi bấm làm mới; màn chi tiết đọc lại mỗi giờ nhưng chỉ có 7 ngày đầu
- * (tổng 7 ngày đầu ≤ tổng tích luỹ). Số chi tiết đọc sau mà lớn hơn → số của danh sách đã cũ (vd. 1,15 $ trong khi
- * biểu đồ đã có 1,15 + 0,03 $) → lấy số chi tiết. Video chưa vào danh sách Creator Rewards: chỉ có số chi tiết.
+ * Thu nhập: danh sách là tổng tích luỹ, màn chi tiết chỉ có 7 ngày đầu → tổng 7 ngày đầu ≤ tổng tích luỹ. Danh sách nhỏ
+ * hơn tổng 7 ngày đầu → danh sách đang trễ (thử thật: danh sách 1,15 $ trong khi thu nhập theo ngày đã có 1,15 + 0,03 $;
+ * làm mới lại vẫn 1,15 $) → lấy số lớn hơn, không theo lần đọc sau cùng. Video chưa vào danh sách Creator Rewards: chỉ
+ * có số chi tiết.
  */
 export function videoCounts(v: VideoStat) {
   const i = v.insight;
@@ -304,8 +321,7 @@ export function videoCounts(v: VideoStat) {
     views: i?.plays != null && (insightNewer || v.views == null) ? i.plays : v.views,
     likes: i?.likes ?? v.likes,
     comments: i?.comments ?? v.comments,
-    rewards:
-      v.rewards == null ? firstWeek : insightNewer && firstWeek != null && firstWeek > v.rewards ? firstWeek : v.rewards,
+    rewards: v.rewards == null ? firstWeek : firstWeek != null && firstWeek > v.rewards ? firstWeek : v.rewards,
   };
 }
 

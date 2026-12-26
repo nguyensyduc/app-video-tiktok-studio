@@ -17,6 +17,7 @@ import {
 import { avatarKeyOf, downloadAvatar, imageIdOf, pickAvatar } from './avatar';
 import { applyProxy, hasSession, multiAccountSupported, removeStore, setProxyPassword, storeIdOf } from './native';
 import { nativeConfigOf } from './proxy';
+import { displayOrder } from './order';
 import { planRefetch, type RefetchPlan } from './refetch';
 import { downloadThumb, downloadThumbFile, pruneThumbs, runPool, THUMB_PARALLEL, thumbFileOf, thumbsToFetch, videoThumbsToFetch } from './thumbs';
 import type { RefreshResult } from './StudioRefresher';
@@ -618,7 +619,11 @@ export const useTiktok = create<TiktokStore>((set, get) => {
     },
 
     refreshAll() {
-      (get().state?.accounts ?? []).filter((a) => a.status !== 'new').forEach((a) => get().refresh(a.id));
+      // Theo thứ tự trên màn hình (nhóm proxy đã kéo thả), không theo thứ tự thêm tài khoản
+      const s = get().state;
+      displayOrder(s?.accounts ?? [], s?.proxies ?? [])
+        .filter((a) => a.status !== 'new')
+        .forEach((a) => get().refresh(a.id));
     },
 
     setMonth: (month) => set({ month }),

@@ -25,7 +25,8 @@ import type { DailyEarning, DailyViews, ParsedStudio, PostedVideo, RewardsCheck,
  *  - POST /tiktok/creator/manage/item_list/v1/ (tab Bài đăng của Studio), body { cursor, size, query: { sort_orders:
  *      [{ field_name: "post_time", order: 2 }], conditions: [] } } → item_list[] = { item_id, desc, post_time /
  *      create_time / schedule_time (giây, chuỗi), duration (ms), cover_url[], play_count, like_count, comment_count,
- *      share_count, favorite_count (chuỗi số), visibility, status, in_review, is_pinned, async_post (đang tải lên) },
+ *      share_count, favorite_count (chuỗi số), visibility (1 công khai, 2 ẩn), status (102 công khai, 140 ẩn),
+ *      in_review, is_pinned, async_post (đang tải lên) },
  *      has_more, cursor, status_code. Không cần chữ ký hay tt-csrf-token (đã thử gọi thẳng 23/12/2026).
  *      Video có ngay khi đăng; reward_analytics_per_post chỉ có video sau khi TikTok xử lý số Creator Rewards (trễ
  *      1–2 ngày).
@@ -167,6 +168,17 @@ function parseItemList(body: Obj, out: ParsedStudio, seen: Set<string>, now: num
     const id = typeof v.item_id === 'string' || typeof v.item_id === 'number' ? String(v.item_id) : '';
     if (!/^\d{1,25}$/.test(id) || seen.has(id)) continue;
     const postSec = num(v.post_time);
+    // Không công khai (ẩn – "Chỉ mình tôi": visibility 2, status 140; công khai: visibility 1, status 102 – đã thử
+    // 28/12/2026) → như đã xoá: không vào posts, không vào postsScan.ids (mergeParsed bỏ bản đã lưu)
+    const visibility = num(v.visibility);
+    const hidden = visibility != null && visibility !== 1;
+    // Phạm vi đã đọc (để biết video đã xoá / ẩn): mọi bài có lúc đăng, kể cả bài bị lọc bên dưới
+    if (postSec != null && postSec > 0) {
+      out.postsScan ??= { from: Infinity, ids: [] };
+      out.postsScan.from = Math.min(out.postsScan.from, postSec * 1000);
+      if (!hidden) out.postsScan.ids.push(id);
+    }
+    if (hidden) continue;
     // Đang tải lên (async_post) / hẹn giờ đăng: trang Bài đăng cũng không hiện trong danh sách
     const uploading = isObj(v.async_post) ? Object.keys(v.async_post).length > 0 : !!v.async_post;
     if (postSec == null || postSec <= 0 || postSec * 1000 > now || uploading) continue;

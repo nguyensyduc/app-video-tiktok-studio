@@ -7,6 +7,7 @@ import {
   shownRpm,
   PENDING_POST_DAYS,
   videosToCheck,
+  videoStatusKey,
   revenueWindow,
   setVideoInsight,
   shiftDate,
@@ -274,22 +275,29 @@ describe('danh sách video theo tháng', () => {
       expect(r.videos).toEqual([{ ...pv('n', now - DAY, { views: 8, rewards: 0.1 }), thumbFile: 'abcdef123456/n.jpg', updatedAt: now }]);
     });
 
-    it('bỏ bài đăng không thuộc Creator Rewards: Creator Rewards đã có số tới sau ngày đăng hơn 1 ngày mà vẫn thiếu', () => {
+    it('giữ bài đăng không có trong Creator Rewards (Creator Rewards đã có số tới sau ngày đăng mà vẫn thiếu)', () => {
       const first = mergeParsed(undefined, { daily: [], posts: [post('short', now - 3 * DAY), post('fresh', now - 3600)] }, now - 3600);
       expect(first.videos.map((v) => v.id)).toEqual(['fresh', 'short']);
       const r = mergeParsed(first, { daily: [], videos: [pv('cr', now - DAY)], posts: [post('short', now - 3 * DAY), post('fresh', now - 3600)] }, now);
       expect(r.videos.map((v) => [v.id, v.status])).toEqual([
         ['fresh', 'unknown'],
         ['cr', 'eligible'],
+        ['short', 'unknown'],
       ]);
     });
 
-    it(`chờ quá PENDING_POST_DAYS (${PENDING_POST_DAYS} ngày) → bỏ; không thêm bài cũ hơn`, () => {
+    it(`giữ mọi bài đăng (kể cả cũ hơn ${PENDING_POST_DAYS} ngày); quá ${PENDING_POST_DAYS} ngày hiện "không có trong Creator Rewards"`, () => {
       const first = mergeParsed(undefined, { daily: [], posts: [post('p', now - DAY)] }, now - DAY);
       expect(first.videos).toHaveLength(1);
       const later = now - DAY + PENDING_POST_DAYS * DAY + 1000;
-      expect(mergeParsed(first, { daily: [] }, later).videos).toEqual([]);
-      expect(mergeParsed(undefined, { daily: [], posts: [post('q', now - (PENDING_POST_DAYS + 1) * DAY)] }, now).videos).toEqual([]);
+      expect(mergeParsed(first, { daily: [] }, later).videos.map((v) => v.id)).toEqual(['p']);
+      // Kênh không có trong Creator Rewards: bài đăng 20 ngày trước vẫn vào danh sách
+      const old = mergeParsed(undefined, { daily: [], posts: [post('q', now - 20 * DAY)] }, now);
+      expect(old.videos.map((v) => [v.id, v.status])).toEqual([['q', 'unknown']]);
+      expect(videoStatusKey(old.videos[0], now)).toBe('outside');
+      expect(videoStatusKey(first.videos[0], now)).toBe('unknown'); // 1 ngày: còn chờ số liệu
+      expect(videoStatusKey({ ...old.videos[0], status: 'eligible' }, now)).toBe('eligible');
+      expect(videosToCheck(old, now)).toEqual([]); // quá 7 ngày: không đọc API thu nhập từng video
     });
 
     it('kiểm tra sớm: bị loại → Bị loại ngay + vào danh sách video bị loại; không bị phạt → Đủ điều kiện; video đã có trong Creator Rewards bỏ qua', () => {
@@ -351,7 +359,25 @@ describe('danh sách video theo tháng', () => {
     it('bản lưu cũ: unknown không có cờ pending vẫn coi là bài đang chờ', () => {
       const old = { ...empty, videos: [{ ...pv('p', now - 3600), status: 'unknown' as const, updatedAt: now - 1000 }] };
       expect(videosToCheck(old, now).map((v) => v.id)).toEqual(['p']);
-      expect(mergeParsed(old, { daily: [] }, now + PENDING_POST_DAYS * DAY).videos).toEqual([]);
+      expect(mergeParsed(old, { daily: [] }, now + PENDING_POST_DAYS * DAY).videos.map((v) => v.id)).toEqual(['p']);
+    });
+
+    it('video đã xoá: không còn trong phạm vi tab Bài đăng đã đọc → bỏ; ngoài phạm vi / không đọc được → giữ', () => {
+      const first = mergeParsed(
+        undefined,
+        { daily: [], videos: [pv('cr', now - 10 * DAY), pv('old', now - 40 * DAY)], posts: [post('a', now - DAY), post('b', now - 2 * DAY)] },
+        now - 60_000,
+      );
+      expect(first.videos.map((v) => v.id)).toEqual(['a', 'b', 'cr', 'old']);
+      // Đọc tab Bài đăng tới 20 ngày trước: 'b' và 'cr' không còn → đã xoá; 'old' (40 ngày) ngoài phạm vi → giữ
+      const r = mergeParsed(
+        first,
+        { daily: [], videos: [pv('cr', now - 10 * DAY)], posts: [post('a', now - DAY)], postsScan: { from: now - 20 * DAY, ids: ['a', 'short'] } },
+        now,
+      );
+      expect(r.videos.map((v) => v.id)).toEqual(['a', 'old']);
+      // Không đọc được tab Bài đăng → không bỏ gì
+      expect(mergeParsed(first, { daily: [] }, now).videos.map((v) => v.id)).toEqual(['a', 'b', 'cr', 'old']);
     });
 
     it('lần này không đọc được bài đăng → giữ bài đang chờ', () => {

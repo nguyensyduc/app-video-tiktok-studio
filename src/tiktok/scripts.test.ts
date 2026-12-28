@@ -55,6 +55,46 @@ describe('script chèn vào trang TikTok Studio', () => {
     expect(msgs.find((m) => m.type === 'enrich').result.okLatest).toBe(true);
   });
 
+  it('captureScript: các trang bài đăng tiếp theo theo cursor, dừng khi tới video đăng trước postsSince', async () => {
+    const LIST = 'https://www.tiktok.com/tiktok/creator/manage/item_list/v1/?aid=1988&device_id=1';
+    const NOW_SEC = 1_800_000_000;
+    const since = (NOW_SEC - 45 * 86_400) * 1000;
+    const pages: Record<number, unknown> = {
+      0: { status_code: 0, has_more: true, cursor: 20, item_list: [{ post_time: String(NOW_SEC - 86_400) }] },
+      20: { status_code: 0, has_more: true, cursor: 40, item_list: [{ post_time: String(NOW_SEC - 50 * 86_400) }] },
+      40: { status_code: 0, has_more: false, item_list: [] },
+    };
+    const cursors: number[] = [];
+    const posted: string[] = [];
+    const env = {
+      document: { dispatchEvent: (e: { detail: string }) => posted.push(e.detail), querySelectorAll: () => [], documentElement: { lang: 'vi' } },
+      window: {
+        CustomEvent: function (_: string, o: { detail: string }) {
+          return { detail: o.detail };
+        },
+      },
+      location: { origin: 'https://www.tiktok.com' },
+      URL,
+      fetch: (url: string, init?: { body?: string }) => {
+        let body = '{"status_code":0}';
+        if (url === LIST) {
+          const { cursor } = JSON.parse(init!.body!);
+          cursors.push(cursor);
+          body = JSON.stringify(pages[cursor]);
+        }
+        return Promise.resolve({ status: 200, text: () => Promise.resolve(body) });
+      },
+      setTimeout: (fn: () => void) => fn(),
+    };
+    const latest = { url: LIST, body: '{"cursor":0,"size":20}', userUrl: undefined };
+    await new Function(...Object.keys(env), `return ${captureScript('evtest1234', [], undefined, since, latest).replace(/\btrue;\s*$/, '')}`)(
+      ...Object.values(env),
+    );
+    expect(cursors).toEqual([0, 20]);
+    const msgs = posted.map((p) => JSON.parse(p));
+    expect(msgs.filter((m) => m.type === 'resp' && m.url === LIST)).toHaveLength(2);
+  });
+
   it('insightWatchScript gọi lại request insight của video này (xin đủ loại), một lần', async () => {
     const posted: string[] = [];
     const insight = (vid: string) =>

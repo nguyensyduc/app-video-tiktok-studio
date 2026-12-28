@@ -20,10 +20,14 @@ export const KEEP_VIDEO_DAYS = 400;
 const MAX_VIDEOS = 2000;
 export const RECENT_DAYS = 5;
 /**
- * Bài đăng chưa có trong Creator Rewards (TikTok trễ 1–2 ngày) được hiện tối đa bấy nhiêu ngày sau khi đăng, trạng
- * thái 'unknown'. Quá hạn mà vẫn chưa có → coi như không thuộc Creator Rewards, bỏ khỏi danh sách.
+ * Bài đăng chưa có trong Creator Rewards (TikTok trễ 1–2 ngày), trạng thái 'unknown': trong bấy nhiêu ngày sau khi
+ * đăng hiện "Chờ số liệu", quá hạn thì hiện "Không có trong Creator Rewards" (videoStatusKey). Vẫn giữ trong danh sách.
  */
 export const PENDING_POST_DAYS = 7;
+
+/** Trạng thái hiện cho video: như status, riêng bài đăng 'unknown' quá PENDING_POST_DAYS ngày → 'outside' */
+export const videoStatusKey = (v: Pick<VideoStat, 'status' | 'publishedAt'>, now = Date.now()) =>
+  v.status === 'unknown' && now - v.publishedAt >= PENDING_POST_DAYS * DAY ? 'outside' : v.status;
 /**
  * Sau mỗi lần làm mới, đọc API thu nhập của từng video (video_reward_analytics) cho video đăng trong bấy nhiêu ngày:
  * bài đăng mới đã bị loại chưa, tổng thu nhập mới nhất (danh sách video của TikTok trễ hơn) và RPM của TikTok.
@@ -165,13 +169,10 @@ export function mergeParsed(prev: ChannelData | undefined, parsed: ParsedStudio,
     delete (next as { thumbUrl?: string }).thumbUrl; // link đã ký, hết hạn sau vài giờ
     videoById.set(v.id, next);
   }
-  // Bài đăng mới (tab Bài đăng, có ngay khi đăng): Creator Rewards trễ 1–2 ngày mới có video → hiện trước (pending,
-  // 'unknown', chưa có thu nhập). Video đã có trong Creator Rewards: chỉ cập nhật lượt xem / tim / bình luận (số
-  // của tab Bài đăng mới hơn).
-  const rewardsTimes = [...videoById.values()].filter((v) => !isPending(v)).map((v) => v.publishedAt);
-  /** Video Creator Rewards mới nhất đã biết – bài đăng trước đó hơn 1 ngày mà vẫn chưa có thì không thuộc Creator Rewards */
-  const rewardsUpTo = rewardsTimes.length ? Math.max(...rewardsTimes) - DAY : -Infinity;
-  const pendingFrom = now - PENDING_POST_DAYS * DAY;
+  // Bài đăng (tab Bài đăng, có ngay khi đăng): mọi video, kể cả video không có trong danh sách Creator Rewards (trễ 1–2
+  // ngày với video mới; kênh chưa tham gia / bị gỡ thì không có video nào) → pending, 'unknown' tới khi danh sách hoặc
+  // kiểm tra sớm có kết quả. Video đã có trong Creator Rewards: chỉ cập nhật lượt xem / tim / bình luận (số của tab
+  // Bài đăng mới hơn).
   for (const p of parsed.posts ?? []) {
     const old = videoById.get(p.id);
     const counts = Object.fromEntries(
@@ -181,7 +182,6 @@ export function mergeParsed(prev: ChannelData | undefined, parsed: ParsedStudio,
       videoById.set(p.id, { ...old, ...counts, updatedAt: now });
       continue;
     }
-    if (p.publishedAt < pendingFrom || p.publishedAt < rewardsUpTo) continue;
     const next: VideoStat = {
       id: p.id,
       title: p.title,
@@ -194,6 +194,15 @@ export function mergeParsed(prev: ChannelData | undefined, parsed: ParsedStudio,
       updatedAt: now,
     };
     videoById.set(p.id, next);
+  }
+  // Video đã xoá / ẩn trên TikTok: tab Bài đăng đã đọc liền một mạch từ mới nhất tới postsScan.from (mới nhất trước)
+  // mà không còn video (hoặc video không công khai – parsers.ts) đăng trong khoảng đó → bỏ (danh sách Creator Rewards có thể vẫn trả video đã xoá). Video bị loại
+  // đã vào danh sách video bị loại thì vẫn giữ ở đó.
+  if (parsed.postsScan && Number.isFinite(parsed.postsScan.from)) {
+    const listed = new Set(parsed.postsScan.ids);
+    for (const [id, v] of videoById) {
+      if (v.publishedAt >= parsed.postsScan.from && v.publishedAt <= now && !listed.has(id)) videoById.delete(id);
+    }
   }
   // API thu nhập của từng video (video_reward_analytics): mọi video lưu tổng thu nhập + RPM của TikTok. Bài đang chờ
   // đã bị loại → 'disqualified' + vào danh sách video bị loại ngay; không bị phạt → 'eligible' như app TikTok hiện
@@ -225,11 +234,6 @@ export function mergeParsed(prev: ChannelData | undefined, parsed: ParsedStudio,
       // TikTok gỡ cờ (kháng nghị thành công)
       if (v.status === 'disqualified') dq.delete(c.id);
     }
-  }
-  // Bài đăng chờ quá lâu, hoặc Creator Rewards đã có số tới sau ngày đăng mà không có video → bỏ (video không thuộc
-  // Creator Rewards, vd. dưới 1 phút). Video bị loại đã vào danh sách video bị loại thì vẫn giữ ở đó.
-  for (const [id, v] of videoById) {
-    if (isPending(v) && (v.publishedAt < pendingFrom || v.publishedAt < rewardsUpTo)) videoById.delete(id);
   }
   const disqualified = [...dq.values()].filter((v) => v.disqualifiedAt >= keepFrom);
 

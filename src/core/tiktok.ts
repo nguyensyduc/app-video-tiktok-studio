@@ -279,6 +279,11 @@ export interface ParsedStudio {
    * `videos` (Creator Rewards) trễ 1–2 ngày. undefined: lần này không đọc được (mergeParsed).
    */
   posts?: PostedVideo[];
+  /**
+   * Phạm vi tab Bài đăng đã đọc lần này: from = lúc đăng của bài cũ nhất đã đọc (ms), ids = mọi bài trong phạm vi
+   * (kể cả bài bị lọc khỏi `posts`). Video đã lưu đăng trong phạm vi mà không còn trong ids → đã xoá (mergeParsed).
+   */
+  postsScan?: { from: number; ids: string[] };
   /** Kết quả kiểm tra sớm các bài đăng đang chờ (có bị loại chưa) */
   checks?: RewardsCheck[];
   program?: Omit<ProgramStatus, 'checkedAt'>;

@@ -56,17 +56,35 @@ export const STUDIO_PARAM_KEYS = new Set([
 ]);
 
 /**
- * Danh sách bài đăng của tab Bài đăng (POST, mới nhất trước) – trang Monetization không gọi API này, app tự gọi thêm
- * vì video mới chỉ vào reward_analytics_per_post sau 1–2 ngày. Body như trang Bài đăng gửi (parsers.ts).
+ * Danh sách bài đăng của tab Bài đăng (POST, mới nhất trước) – trang Monetization không gọi API này, app tự gọi thêm:
+ * video mới chỉ vào reward_analytics_per_post sau 1–2 ngày, và video không có trong danh sách Creator Rewards (kênh
+ * chưa tham gia / bị gỡ) vẫn hiện. Đọc lùi từng trang (cursor) tới plan.postsSince như danh sách Creator Rewards.
+ * Body như trang Bài đăng gửi (parsers.ts).
  */
 export const POSTS_LIST_PATH = '/tiktok/creator/manage/item_list/v1/';
-/** Đủ cho vài ngày Creator Rewards chưa có số với kênh đăng ~4 video/ngày */
+/** Số bài đăng mỗi trang – tối đa MAX_POST_PAGES trang mỗi lần làm mới */
 export const POSTS_LIST_SIZE = 20;
-export const POSTS_LIST_BODY = JSON.stringify({
-  cursor: 0,
-  size: POSTS_LIST_SIZE,
-  query: { sort_orders: [{ field_name: 'post_time', order: 2 }], conditions: [] },
-});
+/** Body của trang danh sách bài đăng bắt đầu từ `cursor` (cursor của response trang trước) */
+export const postsListBody = (cursor = 0) =>
+  JSON.stringify({
+    cursor,
+    size: POSTS_LIST_SIZE,
+    query: { sort_orders: [{ field_name: 'post_time', order: 2 }], conditions: [] },
+  });
+export const POSTS_LIST_BODY = postsListBody(0);
+
+/**
+ * Trang tiếp theo của danh sách bài đăng: cursor của trang sau, hoặc null khi đã tới video đăng trước `since` (ms) / hết
+ * video / thiếu cursor (giống điều kiện dừng của captureScript)
+ */
+export function nextPostsCursor(body: Record<string, unknown>, since: number): number | null {
+  const list = Array.isArray(body.item_list) ? (body.item_list as unknown[]) : [];
+  const cursor = typeof body.cursor === 'number' ? body.cursor : typeof body.cursor === 'string' ? Number(body.cursor) : NaN;
+  if (!body.has_more || !list.length || !Number.isFinite(cursor) || cursor <= 0) return null;
+  const times = list.map((v) => Number(isObj(v) ? (v.post_time ?? v.create_time) : NaN)).filter((x) => x > 0);
+  if (times.length && Math.min(...times) * 1000 < since) return null;
+  return cursor;
+}
 /** Trang Bài đăng của Studio – Referer khi gọi thẳng danh sách bài đăng */
 export const CONTENT_PAGE = 'https://www.tiktok.com/tiktokstudio/content';
 
@@ -220,7 +238,10 @@ export async function refreshDirect(
       : Promise.resolve(null);
   const userNeeded = plan.user ? user : user.catch((e) => (isProxyRefusal(e) ? Promise.reject(e) : null));
 
-  /** Bài đăng mới nhất – lỗi thì bỏ qua (chỉ thiếu video chưa có trong Creator Rewards), trừ khi kho chưa gắn proxy */
+  /**
+   * Danh sách bài đăng (tab Bài đăng) lùi tới plan.postsSince, từng trang có giãn cách – lỗi thì dừng với các trang
+   * đã đọc (chỉ thiếu video chưa có trong Creator Rewards), trừ khi kho chưa gắn proxy
+   */
   const latestPosts = async () => {
     const listUrl = postsListUrl(t);
     if (!listUrl) return;
@@ -229,18 +250,24 @@ export async function refreshDirect(
     const csrf = csrfTokenFor(accountId);
     if (csrf == null) return;
     await wait(between(300, 900));
-    if (stopped) return;
-    try {
-      const r = await studioPost(storeId, listUrl, POSTS_LIST_BODY, csrf, DESKTOP_UA, CONTENT_PAGE, viaProxy);
-      if (r.status !== 200) throw new Error(`HTTP ${r.status}`);
-      const body: unknown = JSON.parse(r.body);
-      if (!isObj(body) || !okBody(body) || !Array.isArray(body.item_list)) throw new Error(`TikTok trả lỗi: ${r.body.slice(0, 200)}`);
-      responses.push({ url: listUrl, body });
-      mark('bài đăng');
-    } catch (e) {
-      if (isProxyRefusal(e)) throw e;
-      setCsrfToken(accountId, null); // lần sau lấy lại token
-      if (__DEV__) console.log(`[StudioDirect] bài đăng mới: ${e instanceof Error ? e.message : String(e)}`);
+    let cursor: number | null = 0;
+    for (let page = 1; cursor != null && page <= MAX_POST_PAGES; page++) {
+      if (stopped) return;
+      if (page > 1) await wait(between(400, 1200));
+      try {
+        const r = await studioPost(storeId, listUrl, postsListBody(cursor), csrf, DESKTOP_UA, CONTENT_PAGE, viaProxy);
+        if (r.status !== 200) throw new Error(`HTTP ${r.status}`);
+        const body: unknown = JSON.parse(r.body);
+        if (!isObj(body) || !okBody(body) || !Array.isArray(body.item_list)) throw new Error(`TikTok trả lỗi: ${r.body.slice(0, 200)}`);
+        responses.push({ url: listUrl, body });
+        mark(page === 1 ? 'bài đăng' : `bài đăng trang ${page}`);
+        cursor = nextPostsCursor(body, plan.postsSince);
+      } catch (e) {
+        if (isProxyRefusal(e)) throw e;
+        if (page === 1) setCsrfToken(accountId, null); // lần sau lấy lại token
+        if (__DEV__) console.log(`[StudioDirect] bài đăng trang ${page}: ${e instanceof Error ? e.message : String(e)}`);
+        return;
+      }
     }
   };
 

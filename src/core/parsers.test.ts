@@ -280,6 +280,24 @@ describe('parseStudioResponses', () => {
       expect(p.posts?.map((v) => v.id)).toEqual(['2', '3']);
     });
 
+    it('phạm vi đã đọc (postsScan): bài cũ nhất + mọi mã, kể cả bài dưới 1 phút; không tính bài chưa có lúc đăng', () => {
+      const p = parseStudioResponses(
+        [itemList([item('1', sec - 60), item('2', sec - 7200, { duration: 30_000 })]), itemList([item('3', sec - 86400), item('4', 0)])],
+        NOW,
+      );
+      expect(p.postsScan).toEqual({ from: (sec - 86400) * 1000, ids: ['1', '2', '3'] });
+      expect(parseStudioResponses([itemList([])], NOW).postsScan).toBeUndefined();
+    });
+
+    it('video ẩn (visibility khác 1) → bỏ khỏi posts và postsScan.ids, vẫn tính vào phạm vi đã đọc', () => {
+      const p = parseStudioResponses(
+        [itemList([item('1', sec - 60), item('2', sec - 7200, { visibility: 2, status: 140 }), item('3', sec - 86400, { visibility: undefined })])],
+        NOW,
+      );
+      expect(p.posts?.map((v) => v.id)).toEqual(['1', '3']);
+      expect(p.postsScan).toEqual({ from: (sec - 86400) * 1000, ids: ['1', '3'] });
+    });
+
     it('response lỗi → posts undefined (giữ dữ liệu cũ); danh sách rỗng → []', () => {
       expect(parseStudioResponses([itemList([item('1', sec)], 8)], NOW).posts).toBeUndefined();
       expect(parseStudioResponses([itemList([])], NOW).posts).toEqual([]);

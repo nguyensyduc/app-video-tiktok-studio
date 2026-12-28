@@ -100,8 +100,9 @@ export const VIEW_DAYS = 31;
  * locale/aid lấy từ chính request của trang. insightUrl: URL lượt xem trang đã gọi (nếu có) – dùng làm mẫu.
  * postsSince (ms): đọc danh sách video tới video đăng trước mốc này thì dừng (refetch.ts). Báo postsDone: đã tới
  * mốc hoặc hết video (không phải dừng vì lỗi / đủ số trang tối đa).
- * latest: POST danh sách bài đăng mới nhất (tab Bài đăng – video mới chỉ vào reward_analytics_per_post sau 1–2 ngày),
- * kèm header tt-csrf-token như trang, token đọc từ API user (userUrl, URL trang đã gọi). null: không gọi.
+ * latest: POST danh sách bài đăng (tab Bài đăng – video mới chỉ vào reward_analytics_per_post sau 1–2 ngày, video không
+ * có trong Creator Rewards vẫn hiện), từng trang (cursor) lùi tới postsSince, tối đa MAX_POST_PAGES trang, kèm header
+ * tt-csrf-token như trang, token đọc từ API user (userUrl, URL trang đã gọi). body: body trang đầu. null: không gọi.
  */
 export const captureScript = (
   ev: string,
@@ -165,7 +166,8 @@ export const captureScript = (
     return { loaded, done: false };
   })().catch(() => ({ loaded: 0, done: false }));
 
-  // 4. Bài đăng mới nhất (như tab Bài đăng của Studio): POST body JSON, header tt-csrf-token lấy từ API user
+  // 4. Danh sách bài đăng (như tab Bài đăng của Studio): POST body JSON, header tt-csrf-token lấy từ API user; các
+  // trang sau theo cursor của trang trước, nghỉ ngẫu nhiên giữa các trang, dừng khi tới video đăng trước postsSince
   const latest = ${JSON.stringify(latest)};
   const latestPosts = (async () => {
     if (!latest) return { ok: false, info: 'không gọi' };
@@ -176,10 +178,26 @@ export const captureScript = (
     }
     const headers = { 'Content-Type': 'application/json' };
     if (csrf) headers['tt-csrf-token'] = csrf;
-    const r = await fetch(latest.url, { method: 'POST', credentials: 'include', headers, body: latest.body });
-    const t = await r.text();
-    send(latest.url, t);
-    return { ok: /"item_list"\\s*:\\s*\\[/.test(t), info: 'HTTP ' + r.status + ', token ' + (csrf ? 'có' : 'không') + ', ' + t.slice(0, 300) };
+    const cutoff = ${Math.round(postsSince)};
+    const first = JSON.parse(latest.body);
+    let cursor = 0, ok = false, info = '';
+    for (let page = 1; page <= ${MAX_POST_PAGES}; page++) {
+      if (page > 1) await sleep(400, 1200);
+      const r = await fetch(latest.url, { method: 'POST', credentials: 'include', headers, body: JSON.stringify({ ...first, cursor }) });
+      const t = await r.text();
+      send(latest.url, t);
+      if (page === 1) { ok = /"item_list"\\s*:\\s*\\[/.test(t); info = 'HTTP ' + r.status + ', token ' + (csrf ? 'có' : 'không') + ', ' + t.slice(0, 300); }
+      let j = null;
+      try { j = JSON.parse(t); } catch (e) {}
+      const list = (j && Array.isArray(j.item_list) && j.item_list) || [];
+      const next = j ? Number(j.cursor) : NaN;
+      if (!j || j.status_code !== 0 || !j.has_more || !list.length || !(next > 0)) break;
+      const times = list.map((v) => Number(v && (v.post_time || v.create_time))).filter((x) => x > 0);
+      if (times.length && Math.min(...times) * 1000 < cutoff) break;
+      cursor = next;
+      info += ' · trang ' + (page + 1);
+    }
+    return { ok, info };
   })().catch((e) => ({ ok: false, info: String(e).slice(0, 200) }));
 
   // Mọi link avatar trên trang (src, srcset). App chọn link khớp mã avatar của chính kênh (API user) – trang có thể

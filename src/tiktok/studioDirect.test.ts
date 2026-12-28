@@ -4,7 +4,9 @@ import { forgetStudioCache, resetStudioCacheMemory } from './studioCache';
 import {
   CONTENT_PAGE,
   PAGE_MAX_AGE_MS,
+  nextPostsCursor,
   POSTS_LIST_BODY,
+  postsListBody,
   postsListUrl,
   refreshDirect,
   rememberStudioTemplates,
@@ -166,6 +168,37 @@ describe('refreshDirect', () => {
     expect(mockNative.studioPost.mock.calls[1][2]).toBe('tok_1');
   });
 
+  it('đọc các trang bài đăng tiếp theo theo cursor, tới video đăng trước postsSince thì dừng', async () => {
+    const item = (id: string, daysAgo: number) => ({ item_id: id, desc: id, post_time: String(Math.floor((NOW - daysAgo * DAY) / 1000)) });
+    const replies: Record<number, unknown> = {
+      0: { status_code: 0, has_more: true, cursor: 20, item_list: [item('1', 1), item('2', 10)] },
+      20: { status_code: 0, has_more: true, cursor: 40, item_list: [item('3', 20), item('4', 50)] }, // 50 ngày < mốc 45 ngày
+      40: { status_code: 0, has_more: true, cursor: 60, item_list: [item('5', 60)] },
+    };
+    mockNative.studioPost.mockImplementation((_u: string, body: string) =>
+      Promise.resolve({ status: 200, body: JSON.stringify(replies[JSON.parse(body).cursor]) }),
+    );
+    const r = await refreshDirect(ID, plan(), true, { now: () => NOW, wait: noWait });
+    expect(mockNative.studioPost.mock.calls.map((c) => JSON.parse(c[1]).cursor)).toEqual([0, 20]);
+    expect(mockNative.studioPost.mock.calls[1][1]).toBe(postsListBody(20));
+    expect(r!.parsed.posts?.map((p) => p.id)).toEqual(['1', '2', '3', '4']);
+  });
+
+  it('trang bài đăng sau lỗi → giữ các trang đã đọc, không bỏ token', async () => {
+    mockNative.studioPost
+      .mockResolvedValueOnce({
+        status: 200,
+        body: JSON.stringify({ status_code: 0, has_more: true, cursor: 20, item_list: [{ item_id: '1', post_time: Math.floor(NOW / 1000) - 60 }] }),
+      })
+      .mockResolvedValueOnce({ status: 500, body: '' });
+    const r = await refreshDirect(ID, plan(), true, { now: () => NOW, wait: noWait });
+    expect(mockNative.studioPost).toHaveBeenCalledTimes(2);
+    expect(r!.parsed.posts?.map((p) => p.id)).toEqual(['1']);
+    mockNative.studioGet.mockClear();
+    await refreshDirect(ID, plan(), true, { now: () => NOW, wait: noWait });
+    expect(calls()).not.toContain('user');
+  });
+
   it('danh sách bài đăng lỗi → vẫn ok (thiếu bài đăng mới), lần sau lấy lại token', async () => {
     mockNative.studioPost.mockResolvedValue({ status: 200, body: '{"status_code":8}' });
     const r = await refreshDirect(ID, plan(), true, { now: () => NOW, wait: noWait });
@@ -236,5 +269,19 @@ describe('refreshDirect', () => {
   it('lỗi mạng khác → null', async () => {
     mockNative.studioGet.mockRejectedValue(new Error('timed out'));
     expect(await refreshDirect(ID, plan(), true, { now: () => NOW, wait: noWait })).toBeNull();
+  });
+});
+
+describe('nextPostsCursor', () => {
+  const sec = (ms: number) => Math.floor(ms / 1000);
+  const since = NOW - 45 * DAY;
+  it('cursor trang sau khi còn video và chưa tới mốc; dừng khi hết / tới mốc / thiếu cursor', () => {
+    const list = [{ post_time: String(sec(NOW - DAY)) }];
+    expect(nextPostsCursor({ has_more: true, cursor: 20, item_list: list }, since)).toBe(20);
+    expect(nextPostsCursor({ has_more: true, cursor: '40', item_list: list }, since)).toBe(40);
+    expect(nextPostsCursor({ has_more: false, cursor: 20, item_list: list }, since)).toBeNull();
+    expect(nextPostsCursor({ has_more: true, cursor: 20, item_list: [] }, since)).toBeNull();
+    expect(nextPostsCursor({ has_more: true, item_list: list }, since)).toBeNull();
+    expect(nextPostsCursor({ has_more: true, cursor: 20, item_list: [{ post_time: sec(NOW - 46 * DAY) }] }, since)).toBeNull();
   });
 });

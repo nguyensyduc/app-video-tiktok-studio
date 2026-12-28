@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Image, Pressable, StyleSheet, Text, View } from 'react-native';
+import { ActivityIndicator, Image, Pressable, StyleSheet, Text, View } from 'react-native';
 import { shownRpm, videoCounts, videosOfMonth, type VideoStat } from '../../core';
 import { ago, compactNumber, dateTime, money } from '../format';
 import { useTiktok } from '../store';
@@ -68,6 +68,15 @@ export function VideoList({
     setShown((n) => Math.max(n, Math.min(n + PAGE_SIZE, count.current)));
   }, [loadMoreTick]);
   const left = videos.length - shown;
+  // Video đang hiện mà còn "Chờ số liệu" → đọc ngầm trạng thái (store bỏ qua video vừa đọc, tài khoản đang làm mới…)
+  const waiting = videos
+    .slice(0, shown)
+    .filter((v) => v.status === 'unknown')
+    .map((v) => v.id)
+    .join(',');
+  useEffect(() => {
+    if (waiting) useTiktok.getState().checkVideoStatuses(accountId, waiting.split(','));
+  }, [accountId, waiting]);
 
   return (
     <View style={s.card}>
@@ -106,6 +115,8 @@ export function VideoList({
 }
 
 function VideoRow({ v, currency, first, onPress }: { v: VideoStat; currency: string; first: boolean; onPress?: () => void }) {
+  /** Đang đọc API thu nhập của video (trạng thái, thu nhập, RPM) – kiểm tra sau làm mới hoặc đọc ngầm */
+  const checking = useTiktok((st) => !!st.checkingVideos[v.id]);
   const uri = thumbUri(v.thumbFile);
   const rpm = shownRpm(v);
   const st = VIDEO_STATUS[v.status];
@@ -130,7 +141,10 @@ function VideoRow({ v, currency, first, onPress }: { v: VideoStat; currency: str
             <Stat icon={<HeartIcon />} value={n.likes} label="Lượt tim" />
             <Stat icon={<CommentIcon />} value={n.comments} label="Bình luận" />
           </View>
-          <Pill text={st.text} tone={st.tone} small />
+          <View style={s.statusRow}>
+            <Pill text={st.text} tone={st.tone} small />
+            {checking && <ActivityIndicator size="small" color={C.text3} accessibilityLabel="Đang kiểm tra trạng thái video" />}
+          </View>
           <View style={s.moneyRow}>
             <Text style={s.money}>{money(n.rewards, currency)}</Text>
             <Text style={ui.muted}>
@@ -163,6 +177,7 @@ const s = StyleSheet.create({
   pressed: { opacity: 0.7 },
   chevron: { alignSelf: 'center', color: C.text3, fontSize: 24, lineHeight: 26 },
   sep: { borderTopWidth: 1, borderColor: C.line },
+  statusRow: { flexDirection: 'row', alignItems: 'center', gap: 6 },
   thumb: { width: 54, height: 96, borderRadius: 6, backgroundColor: C.bg4 },
   body: { flex: 1, minWidth: 0, gap: 4 },
   title: { color: C.text, fontSize: 13.5, lineHeight: 19 },

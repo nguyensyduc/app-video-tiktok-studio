@@ -227,12 +227,22 @@ export function mergeParsed(prev: ChannelData | undefined, parsed: ParsedStudio,
         url: `https://www.tiktok.com/video/${c.id}`,
         publishedAt: v.publishedAt,
         disqualifiedAt: old?.disqualifiedAt ?? now,
+        ...(old?.approx ? { approx: true } : {}),
         ...(old?.thumb ? { thumb: old.thumb } : {}),
       });
     } else {
       videoById.set(c.id, { ...v, status: 'eligible', pending: true });
       // TikTok gỡ cờ (kháng nghị thành công)
       if (v.status === 'disqualified') dq.delete(c.id);
+    }
+  }
+  // Bài đăng bị loại phát hiện qua API thu nhập của từng video (kiểm tra sau làm mới / đọc ngầm ở danh sách) khi đã
+  // đăng quá PENDING_POST_DAYS ngày: TikTok không trả ngày bị loại, lúc phát hiện không phải ngày bị loại (video tháng
+  // trước mới được kiểm tra lần đầu) → lấy ngày đăng, approx. Sửa cả bản đã lưu sai (cùng điều kiện).
+  for (const v of videoById.values()) {
+    const e = dq.get(v.id);
+    if (e && isPending(v) && v.status === 'disqualified' && !e.approx && e.disqualifiedAt - v.publishedAt > PENDING_POST_DAYS * DAY) {
+      dq.set(v.id, { ...e, disqualifiedAt: v.publishedAt, approx: true });
     }
   }
   const disqualified = [...dq.values()].filter((v) => v.disqualifiedAt >= keepFrom);

@@ -1,4 +1,4 @@
-import { checkPendingVideos, videoRewardsUrl } from './earlyCheck';
+import { CHECK_PARALLEL, checkPendingVideos, videoRewardsUrl } from './earlyCheck';
 import { forgetStudioCache, resetStudioCacheMemory } from './studioCache';
 import { rememberStudioTemplates } from './studioDirect';
 
@@ -64,16 +64,60 @@ describe('checkPendingVideos (kiểm tra sớm bài đăng mới có bị loại
     }
   });
 
+  it('onVideo: báo kết quả từng video ngay sau request của nó (lỗi → null)', async () => {
+    const seen: string[] = [];
+    mockNative.studioGet.mockImplementation((url: string) => {
+      seen.push(`get ${/video_id=(\d)/.exec(url)?.[1]}`);
+      return url.includes('video_id=2&') ? Promise.resolve({ status: 500, body: '' }) : Promise.resolve({ status: 200, body: body(url.includes('video_id=1&')) });
+    });
+    const done: [string, boolean | null][] = [];
+    await checkPendingVideos(ID, ['1', '2', '3'], true, {
+      now: () => NOW,
+      wait: noWait,
+      onVideo: (id, c) => {
+        expect(seen).toContain(`get ${id}`); // sau request của chính video đó
+        done.push([id, c ? c.punished : null]);
+      },
+    });
+    expect(done.sort()).toEqual([
+      ['1', true],
+      ['2', null],
+      ['3', false],
+    ]);
+  });
+
+  it(`đọc tối đa ${CHECK_PARALLEL} video cùng lúc, mới nhất trước; kết quả theo thứ tự videoIds`, async () => {
+    let running = 0;
+    let peak = 0;
+    const order: string[] = [];
+    mockNative.studioGet.mockImplementation(async (url: string) => {
+      order.push(/video_id=(\d+)/.exec(url)![1]);
+      running++;
+      peak = Math.max(peak, running);
+      await new Promise((r) => setTimeout(r, 5));
+      running--;
+      return { status: 200, body: body(false) };
+    });
+    const ids = Array.from({ length: 12 }, (_, i) => String(i + 1));
+    const r = await checkPendingVideos(ID, ids, true, { now: () => NOW, wait: noWait });
+    expect(peak).toBe(CHECK_PARALLEL);
+    expect(order.slice(0, CHECK_PARALLEL)).toEqual(ids.slice(0, CHECK_PARALLEL));
+    expect(order.sort()).toEqual([...ids].sort());
+    expect(r?.map((c) => c.id)).toEqual(ids);
+  });
+
   it('chưa có mẫu URL → null, không gọi', async () => {
     await forgetStudioCache(ID);
     expect(await checkPendingVideos(ID, ['1'], true, { wait: noWait })).toBeNull();
     expect(mockNative.studioGet).not.toHaveBeenCalled();
   });
 
-  it('native từ chối vì kho chưa gắn proxy → ném lỗi, dừng', async () => {
+  it('native từ chối vì kho chưa gắn proxy → ném lỗi, không bắt đầu video nào nữa', async () => {
     mockNative.studioGet.mockRejectedValue(Object.assign(new Error('Kho chưa gắn proxy'), { code: 'proxy' }));
-    await expect(checkPendingVideos(ID, ['1', '2'], true, { wait: noWait })).rejects.toThrow(/proxy/);
-    expect(mockNative.studioGet).toHaveBeenCalledTimes(1);
+    const ids = Array.from({ length: 12 }, (_, i) => String(i + 1));
+    await expect(checkPendingVideos(ID, ids, true, { wait: noWait })).rejects.toThrow(/proxy/);
+    // Chỉ các luồng đã gửi trước khi biết lỗi (tối đa CHECK_PARALLEL), không gửi tiếp
+    expect(mockNative.studioGet.mock.calls.length).toBeLessThanOrEqual(CHECK_PARALLEL);
   });
 
   it('stop() (vd. tài khoản bị xoá) → dừng giữa chừng', async () => {

@@ -17,9 +17,14 @@ afterEach(async () => {
 
 const ACC = 'aaaaaaaaaaaa';
 
+/** Đọc ngầm trạng thái – thay bằng hàm giả (không gọi mạng trong test) */
+const checkVideoStatuses = jest.fn();
+
 /** `n` video đăng trong tháng 12/2026 (giờ máy), mới nhất trước */
-const setup = (n: number) =>
+const setup = (n: number, status: 'unknown' | 'eligible' = 'unknown') =>
   useTiktok.setState({
+    checkVideoStatuses,
+    checkingVideos: {},
     month: '2026-12',
     state: TiktokStateSchema.parse({
       accounts: [{ id: ACC, status: 'ok' }],
@@ -30,6 +35,7 @@ const setup = (n: number) =>
             title: `Video ${i}`,
             publishedAt: new Date(2026, 11, 28, 12).getTime() - i * 3_600_000,
             views: 100,
+            status,
             updatedAt: 1,
           })),
         },
@@ -59,7 +65,7 @@ const render = async () => {
     tick++;
     await ReactTestRenderer.act(async () => root.update(el()));
   };
-  return { rows, text, reachEnd };
+  return { rows, text, reachEnd, root: () => root };
 };
 
 describe('VideoList – cuộn tới cuối hiện thêm', () => {
@@ -114,5 +120,36 @@ describe('VideoList – bấm vào video', () => {
     expect(presses).toHaveLength(3);
     await ReactTestRenderer.act(async () => presses[1]());
     expect(onOpen).toHaveBeenCalledWith('1001');
+  });
+});
+
+describe('VideoList – đọc ngầm trạng thái video "Chờ số liệu"', () => {
+  beforeEach(() => checkVideoStatuses.mockClear());
+
+  it('gửi các video đang hiện còn chờ số liệu; hiện thêm thì gửi thêm', async () => {
+    setup(15);
+    const f = await render();
+    expect(checkVideoStatuses).toHaveBeenLastCalledWith(ACC, Array.from({ length: PAGE_SIZE }, (_, i) => String(1000 + i)));
+    await f.reachEnd();
+    expect(checkVideoStatuses).toHaveBeenLastCalledWith(ACC, Array.from({ length: 15 }, (_, i) => String(1000 + i)));
+  });
+
+  it('không có video chờ số liệu → không gửi', async () => {
+    setup(3, 'eligible');
+    await render();
+    expect(checkVideoStatuses).not.toHaveBeenCalled();
+  });
+});
+
+describe('VideoList – loading khi đang đọc API thu nhập của video', () => {
+  it('chỉ dòng video đang kiểm tra có loading', async () => {
+    setup(3);
+    const f = await render();
+    const spinners = () => f.root().root.findAll((n) => n.props.accessibilityLabel === 'Đang kiểm tra trạng thái video' && typeof n.type !== 'string');
+    expect(spinners()).toHaveLength(0);
+    await ReactTestRenderer.act(async () => useTiktok.setState({ checkingVideos: { '1001': true } }));
+    expect(spinners()).toHaveLength(1);
+    await ReactTestRenderer.act(async () => useTiktok.setState({ checkingVideos: {} }));
+    expect(spinners()).toHaveLength(0);
   });
 });

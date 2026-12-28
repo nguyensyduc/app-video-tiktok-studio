@@ -47,6 +47,9 @@ const BUSY_MSG = 'Tài khoản này đang mở Studio hoặc đang làm mới';
 const thumbsRunning = new Set<string>();
 /** Tài khoản đang tải ảnh bìa cho danh sách video theo tháng */
 const videoThumbsRunning = new Set<string>();
+/** Video đã đọc ngầm trạng thái (checkVideoStatuses) → lúc đọc; không đọc lại trong STATUS_RETRY_MS (TikTok có thể không trả kết quả) */
+const statusTried = new Map<string, number>();
+const STATUS_RETRY_MS = 60 * 60_000;
 /** Tài khoản đang kiểm tra sớm bài đăng mới (earlyCheck.ts) */
 const checksRunning = new Set<string>();
 /**
@@ -77,6 +80,8 @@ interface TiktokStore {
   videoFetch: { id: string; video: string; page: boolean } | null;
   /** videoId → lỗi lần đọc số liệu chi tiết gần nhất (không lưu) */
   videoInsightError: Record<string, string>;
+  /** Video đang đọc API thu nhập (kiểm tra sau làm mới / đọc ngầm ở danh sách) → hiện loading ở dòng video (không lưu) */
+  checkingVideos: Record<string, true>;
   load(): Promise<void>;
   /** Thêm tài khoản (dùng proxy proxyId, hoặc mạng trực tiếp) rồi mở cửa sổ đăng nhập */
   add(proxyId?: string): void;
@@ -103,6 +108,11 @@ interface TiktokStore {
   loadVideoInsight(id: string, videoId: string): void;
   /** Xong (gọi đúng một lần cho mỗi lần đọc) */
   finishVideoInsight(r: VideoInsightResult): void;
+  /**
+   * Danh sách video đang hiện các video "Chờ số liệu" → đọc ngầm API thu nhập của từng video (đủ điều kiện / bị loại,
+   * thu nhập, RPM) qua proxy của tài khoản, không cần mở màn chi tiết
+   */
+  checkVideoStatuses(id: string, videoIds: string[]): void;
 }
 
 export { newId };
@@ -130,6 +140,17 @@ export const useTiktok = create<TiktokStore>((set, get) => {
       if (text) busy[id] = text;
       else delete busy[id];
       return { busy };
+    });
+
+  /** Bật / tắt loading của các video đang đọc API thu nhập */
+  const markChecking = (ids: string[], on: boolean) =>
+    set((s) => {
+      const checkingVideos = { ...s.checkingVideos };
+      for (const v of ids) {
+        if (on) checkingVideos[v] = true;
+        else delete checkingVideos[v];
+      }
+      return { checkingVideos };
     });
 
   const account = (id: string) => get().state?.accounts.find((a) => a.id === id);
@@ -262,21 +283,37 @@ export const useTiktok = create<TiktokStore>((set, get) => {
       // Gộp với lượt đã chờ: có lượt đầy đủ thì chạy đầy đủ, không thì gộp các video
       const queued = checksQueued.get(id);
       checksQueued.set(id, queued === null || !only ? null : [...new Set([...(queued ?? []), ...only])]);
+      if (only) markChecking(only, true); // đang chờ lượt trước xong
       return;
     }
     const ids = only ?? videosToCheck(get().state?.data[id]).map((v) => v.id);
     const acc = account(id);
-    if (!ids.length || !acc) return;
+    if (!ids.length || !acc) {
+      markChecking(ids, false);
+      return;
+    }
     checksRunning.add(id);
+    markChecking(ids, true);
+    /** Video còn chờ một lượt sau (gộp trong lúc lượt này chạy) → giữ loading */
+    const queuedAgain = (v: string) => {
+      const next = checksQueued.get(id);
+      return Array.isArray(next) && next.includes(v);
+    };
     try {
-      const checks = await checkPendingVideos(
-        id,
-        ids,
-        !!acc.proxyId,
-        { stop: () => !account(id) },
-      );
+      const checks = await checkPendingVideos(id, ids, !!acc.proxyId, {
+        stop: () => !account(id),
+        // Mỗi video xong → gộp kết quả + tắt loading của dòng đó ngay, không chờ cả lượt
+        onVideo: (videoId, check) => {
+          if (check) {
+            update((s) =>
+              s.data[id] ? { ...s, data: { ...s.data, [id]: mergeParsed(s.data[id], { daily: [], checks: [check] }) } } : s,
+            );
+          }
+          if (!queuedAgain(videoId)) markChecking([videoId], false);
+        },
+      });
       if (!checks?.length) return;
-      update((s) => (s.data[id] ? { ...s, data: { ...s.data, [id]: mergeParsed(s.data[id], { daily: [], checks }) } } : s));
+      // Ảnh bìa video bị loại: một lượt tải cho cả lượt kiểm tra (updateThumbs chạy mỗi tài khoản một lượt)
       const punished = checks
         .filter((c) => c.punished)
         .map((c) => ({ id: c.id, title: c.title ?? '', publishedAt: c.publishedAt, thumbUrl: c.thumbUrl }));
@@ -286,10 +323,14 @@ export const useTiktok = create<TiktokStore>((set, get) => {
       if (__DEV__) console.log(`[EarlyCheck] dừng: ${e instanceof Error ? e.message : String(e)}`);
     } finally {
       checksRunning.delete(id);
-      if (checksQueued.has(id)) {
-        const next = checksQueued.get(id);
-        checksQueued.delete(id);
+      // Video chưa kịp đọc (dừng giữa chừng / lỗi proxy / chưa có mẫu URL) → tắt loading; video còn chờ lượt sau giữ
+      const queued = checksQueued.has(id);
+      const next = checksQueued.get(id);
+      checksQueued.delete(id);
+      markChecking(Array.isArray(next) ? ids.filter((v) => !next.includes(v)) : ids, false);
+      if (queued) {
         if (account(id)) runEarlyChecks(id, next ?? undefined);
+        else if (next) markChecking(next, false);
       }
     }
   };
@@ -443,6 +484,7 @@ export const useTiktok = create<TiktokStore>((set, get) => {
     studio: null,
     videoFetch: null,
     videoInsightError: {},
+    checkingVideos: {},
 
     async load() {
       let state: TiktokState | null = null;
@@ -626,6 +668,35 @@ export const useTiktok = create<TiktokStore>((set, get) => {
       applyResult(id, plan, r);
       setBusy(id, null);
       pump();
+    },
+
+    checkVideoStatuses(id, videoIds) {
+      const { busy, active, queue, studio, videoFetch } = get();
+      const acc = account(id);
+      if (!acc || acc.status === 'new' || acc.status === 'expired') return;
+      // Đang làm mới thì lần làm mới tự kiểm tra sau khi xong; không đụng kho đang mở Studio / đọc chi tiết video
+      if (busy[id] || active.includes(id) || queue.includes(id) || starting.has(id) || studio === id || videoFetch?.id === id) return;
+      const now = Date.now();
+      const videos = get().state?.data[id]?.videos ?? [];
+      const ids = videoIds.filter((v) => {
+        const tried = statusTried.get(v);
+        return videos.find((x) => x.id === v)?.status === 'unknown' && (tried == null || now - tried >= STATUS_RETRY_MS);
+      });
+      if (!ids.length) return;
+      for (const v of ids) statusTried.set(v, now);
+      markChecking(ids, true);
+      (async () => {
+        // Gắn proxy cho kho TRƯỚC mọi request (mở app chưa làm mới thì kho chưa gắn). Lỗi → không gọi gì.
+        const err = await prepareNetwork(id);
+        if (err) {
+          if (__DEV__) console.log(`[StatusCheck] không gắn được proxy: ${err}`);
+          for (const v of ids) statusTried.delete(v);
+          markChecking(ids, false);
+          return;
+        }
+        if (__DEV__) console.log(`[StatusCheck] ${ids.length} video chờ số liệu`);
+        runEarlyChecks(id, ids);
+      })();
     },
 
     loadVideoInsight(id, videoId) {

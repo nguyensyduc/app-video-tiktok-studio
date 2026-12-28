@@ -348,6 +348,19 @@ describe('danh sách video theo tháng', () => {
       expect(listed.disqualified.find((v) => v.id === 'p')?.disqualifiedAt).toBe(now);
     });
 
+    it('bài đăng cũ (quá PENDING_POST_DAYS) mới phát hiện bị loại → ngày bị loại = ngày đăng (≈), không vào 30 ngày', () => {
+      const nov = at('2026-10-20T10:00'); // quá 30 ngày trước now (7/12)
+      const first = mergeParsed(undefined, { daily: [], posts: [post('old', nov), post('new', now - DAY)] }, now - 60_000);
+      const r = mergeParsed(first, { daily: [], checks: [{ id: 'old', punished: true }, { id: 'new', punished: true }] }, now);
+      expect(r.disqualified.find((v) => v.id === 'old')).toMatchObject({ disqualifiedAt: nov, approx: true });
+      expect(r.disqualified.find((v) => v.id === 'new')).toMatchObject({ disqualifiedAt: now });
+      expect(r.disqualified.find((v) => v.id === 'new')?.approx).toBeUndefined();
+      expect(computeStats(r, '2026-12', now).disqualified30d.map((v) => v.id)).toEqual(['new']);
+      // Bản đã lưu sai (ngày phát hiện) → sửa ở lần gộp sau; video có trong danh sách Creator Rewards không đụng
+      const wrong = { ...r, disqualified: r.disqualified.map((v) => (v.id === 'old' ? { ...v, disqualifiedAt: now, approx: undefined } : v)) };
+      expect(mergeParsed(wrong, { daily: [] }, now + 1000).disqualified.find((v) => v.id === 'old')).toMatchObject({ disqualifiedAt: nov, approx: true });
+    });
+
     it('kiểm tra sớm: TikTok gỡ cờ bị loại → Đủ điều kiện, bỏ khỏi danh sách video bị loại', () => {
       const first = mergeParsed(undefined, { daily: [], posts: [post('p', now - 3600)] }, now - 60_000);
       const dq = mergeParsed(first, { daily: [], checks: [{ id: 'p', punished: true }] }, now);

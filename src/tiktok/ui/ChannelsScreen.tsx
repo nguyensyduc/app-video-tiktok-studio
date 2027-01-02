@@ -234,11 +234,15 @@ export function ChannelsScreen() {
   );
 }
 
-/** WebView ẩn đọc số liệu cho các tài khoản đang làm mới (tối đa MAX_PARALLEL cùng lúc) */
+/**
+ * WebView ẩn đọc số liệu cho các tài khoản đang làm mới (tối đa MAX_PARALLEL cùng lúc), và một WebView ở nền (keep) chỉ
+ * mở trang để làm mới cookie + tham số sau khi đã hiện số
+ */
 function RefreshHost() {
   const active = useTiktok((s) => s.active);
   const refetch = useTiktok((s) => s.refetch);
-  const { finishRefresh, setStep } = useTiktok.getState();
+  const keep = useTiktok((s) => s.keep);
+  const { finishRefresh, finishKeep, setStep } = useTiktok.getState();
   return (
     <>
       {active.map((id) => (
@@ -250,6 +254,7 @@ function RefreshHost() {
           onStep={(t) => setStep(id, t)}
         />
       ))}
+      {!!keep && <StudioRefresher key={`keep:${keep}`} dataStoreId={storeIdOf(keep)} paramsOnly onDone={(r) => finishKeep(keep, r)} />}
     </>
   );
 }

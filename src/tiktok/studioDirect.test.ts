@@ -1,3 +1,4 @@
+import type { ParsedStudio } from '../core';
 import { rememberInsightParams } from './insight';
 import { MONETIZATION } from './scripts';
 import { forgetStudioCache, resetStudioCacheMemory } from './studioCache';
@@ -77,7 +78,7 @@ describe('studioUrl', () => {
 
 describe('refreshDirect', () => {
   const ID = 'acc1';
-  const video = (daysAgo: number) => ({ video_id_str: String(daysAgo), publish_date_unix_time: Math.floor((NOW - daysAgo * DAY) / 1000) });
+  const video = (daysAgo: number) => ({ video_id_str: String(daysAgo), publish_date_unix_time: Math.floor((NOW - daysAgo * DAY) / 1000), video_analytics_programs: [{ program_name: 'Creator Rewards' }] });
   let pages: Record<string, unknown>;
   const reply = (url: string) => {
     const path = url.split('?')[0].replace('https://www.tiktok.com', '');
@@ -117,10 +118,47 @@ describe('refreshDirect', () => {
     expect(mockNative.studioGet).not.toHaveBeenCalled();
   });
 
-  it('mở trang đã quá PAGE_MAX_AGE_MS → null (mở trang thật lại)', async () => {
+  const INCOME = { status_code: 0, daily_estimated_income: [{ time: NOW / 1000, money: { units: '1', nanos: 500000000, currency: { code: 'USD' } } }] };
+  const VIEWS = { status_code: 0, vv_history: Array.from({ length: 31 }, () => ({ status: 0, value: 10 })) };
+  /** Như reply, nhưng doanh thu / lượt xem có số */
+  const replyWithData = (url: string) =>
+    /reward_analytics\?/.test(url) ? Promise.resolve({ status: 200, body: JSON.stringify(INCOME) }) :
+    url.includes('/data/insight/') ? Promise.resolve({ status: 200, body: JSON.stringify(VIEWS) }) :
+    reply(url);
+
+  it('mở trang chưa quá PAGE_MAX_AGE_MS → stale false', async () => {
+    const r = await refreshDirect(ID, plan(), true, { now: () => NOW, wait: noWait });
+    expect(r!.stale).toBe(false);
+  });
+
+  it('mở trang đã quá PAGE_MAX_AGE_MS → vẫn gọi thẳng, stale true (store mở trang ở nền)', async () => {
+    await rememberStudioTemplates(ID, PAGE_URLS, NOW - PAGE_MAX_AGE_MS - 1);
+    mockNative.studioGet.mockImplementation(replyWithData);
+    const r = await refreshDirect(ID, plan(), true, { now: () => NOW, wait: noWait });
+    expect(r!.stale).toBe(true);
+    expect(r!.parsed.daily).toHaveLength(1);
+  });
+
+  it('mẫu cũ mà TikTok trả khung rỗng không báo lỗi → null (làm mới bằng trang)', async () => {
     await rememberStudioTemplates(ID, PAGE_URLS, NOW - PAGE_MAX_AGE_MS - 1);
     expect(await refreshDirect(ID, plan(), true, { now: () => NOW, wait: noWait })).toBeNull();
-    expect(mockNative.studioGet).not.toHaveBeenCalled();
+  });
+
+  it('onPartial: báo doanh thu / lượt xem khi danh sách video chưa xong, không báo từng phần danh sách video', async () => {
+    let release = () => {};
+    const gate = new Promise<void>((r) => (release = r));
+    mockNative.studioGet.mockImplementation((url: string) =>
+      url.includes('reward_analytics_per_post') ? gate.then(() => reply(url)) : replyWithData(url),
+    );
+    const partials: ParsedStudio[] = [];
+    const done = refreshDirect(ID, plan(), true, { now: () => NOW, wait: noWait, onPartial: (x) => partials.push(x) });
+    await new Promise((r) => setTimeout(r, 20));
+    expect(partials.some((x) => x.daily.length === 1)).toBe(true);
+    expect(partials.some((x) => x.views?.length === 31)).toBe(true);
+    release();
+    expect((await done)!.parsed.videos).toHaveLength(4);
+    expect(partials).toHaveLength(2);
+    expect(partials.every((x) => !x.videos && !x.punished && !x.posts && !x.postsScan)).toBe(true);
   });
 
   it('lần này cần API user mà trang chưa gọi → null', async () => {

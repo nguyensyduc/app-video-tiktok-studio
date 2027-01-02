@@ -71,6 +71,11 @@ interface TiktokStore {
   /** Tài khoản đang làm mới → lần này có gọi lại API thông tin kênh / chương trình không (refetch.ts) */
   refetch: Record<string, RefetchPlan>;
   queue: string[];
+  /**
+   * Tài khoản đang mở trang Monetization Ở NỀN (sau khi đã gọi thẳng và hiện số) để làm mới cookie + tham số – mỗi lần
+   * một tài khoản, chỉ khi app rảnh. Không tính là bận: người dùng thao tác với tài khoản này thì dừng (cancelKeep).
+   */
+  keep: string | null;
   /** Tài khoản đang mở cửa sổ Studio (đăng nhập / xem trực tiếp) */
   studio: string | null;
   /**
@@ -104,6 +109,8 @@ interface TiktokStore {
   setStep(id: string, text: string): void;
   /** StudioRefresher xong (gọi đúng một lần cho mỗi lần làm mới) */
   finishRefresh(id: string, r: RefreshResult): Promise<void>;
+  /** Trang mở ở nền (keep) xong */
+  finishKeep(id: string, r: RefreshResult): void;
   /** Mở màn chi tiết video: đọc số liệu chi tiết (gọi thẳng, không được thì qua trang video) */
   loadVideoInsight(id: string, videoId: string): void;
   /** Xong (gọi đúng một lần cho mỗi lần đọc) */
@@ -199,6 +206,16 @@ export const useTiktok = create<TiktokStore>((set, get) => {
       }),
       data: found ? { ...s.data, [id]: mergeParsed(s.data[id], parsed) } : s.data,
     }));
+  };
+
+  /**
+   * Số đọc được giữa chừng khi gọi thẳng (doanh thu, lượt xem, chương trình) → hiện ngay. Chỉ gộp số liệu: trạng thái
+   * tài khoản và "cập nhật lúc" chờ cả lần làm mới xong (apply).
+   */
+  const applyPartial = (id: string, parsed: ParsedStudio) => {
+    if (!account(id) || (!parsed.daily.length && !parsed.views?.length && !parsed.program)) return;
+    update((s) => ({ ...s, data: { ...s.data, [id]: mergeParsed(s.data[id], parsed) } }));
+    if (parsed.daily.length) setBusy(id, 'Đang đọc danh sách video…');
   };
 
   /** Avatar chỉ tải lại khi đổi ảnh (link đã ký đổi mỗi lần, mã ảnh thì không) */
@@ -384,8 +401,42 @@ export const useTiktok = create<TiktokStore>((set, get) => {
     }
   };
 
-  /** Tài khoản đang gắn proxy, sắp vào `active` (tính vào giới hạn MAX_PARALLEL) */
+  /** Tài khoản đang gắn proxy / đang gọi thẳng (tính vào giới hạn MAX_PARALLEL) */
   const starting = new Set<string>();
+
+  /** Tài khoản chờ mở trang ở nền (keep) */
+  const keepQueue: string[] = [];
+  /** Tài khoản đang gắn proxy để mở trang ở nền; null: không có / đã bị dừng */
+  let keepStarting: string | null = null;
+
+  const queueKeep = (id: string) => {
+    if (!keepQueue.includes(id)) keepQueue.push(id);
+  };
+
+  /** Dừng / bỏ chờ việc mở trang ở nền của tài khoản. Mẫu URL vẫn cũ nên lần làm mới sau sẽ xếp hàng lại. */
+  const cancelKeep = (id: string) => {
+    const i = keepQueue.indexOf(id);
+    if (i >= 0) keepQueue.splice(i, 1);
+    if (keepStarting === id) keepStarting = null;
+    if (get().keep === id) set({ keep: null });
+  };
+
+  /** App rảnh (không làm mới, không mở Studio / chi tiết video) → mở trang ở nền cho tài khoản chờ đầu tiên */
+  const pumpKeep = () => {
+    const s = get();
+    if (keepStarting || s.keep || s.studio || s.videoFetch || s.active.length || s.queue.length || starting.size) return;
+    const i = keepQueue.findIndex((q) => !s.busy[q]);
+    if (i < 0) return;
+    const [id] = keepQueue.splice(i, 1);
+    keepStarting = id;
+    // Gắn proxy TRƯỚC khi mở WebView; lỗi → không mở
+    prepareNetwork(id).then((err) => {
+      if (keepStarting !== id) return;
+      keepStarting = null;
+      if (err) pumpKeep();
+      else set({ keep: id });
+    });
+  };
 
   /** Một tài khoản lấy từ hàng đợi: gắn proxy rồi giao cho StudioRefresher (RefreshHost) */
   const start = async (id: string) => {
@@ -410,7 +461,7 @@ export const useTiktok = create<TiktokStore>((set, get) => {
       const t0 = Date.now();
       let direct = null;
       try {
-        direct = await refreshDirect(id, plan, !!account(id)?.proxyId);
+        direct = await refreshDirect(id, plan, !!account(id)?.proxyId, { onPartial: (p) => applyPartial(id, p) });
       } catch (e) {
         // Native từ chối vì kho chưa gắn proxy → dừng, không mở trang (tránh IP thật)
         setStatus(id, 'error', e instanceof Error ? e.message : String(e));
@@ -425,7 +476,14 @@ export const useTiktok = create<TiktokStore>((set, get) => {
       if (direct) {
         applyResult(id, plan, { kind: 'ok', ...direct, avatarUrls: [], insightParams: null, studioUrls: [] });
         setBusy(id, null);
+        if (direct.stale) queueKeep(id);
         return;
+      }
+      // Giữ tổng số WebView ≤ MAX_PARALLEL: nhường chỗ của trang đang mở ở nền, xếp lại sau
+      const { keep } = get();
+      if (keep && get().active.length + 2 > MAX_PARALLEL) {
+        cancelKeep(keep);
+        queueKeep(keep);
       }
       setBusy(id, 'Đang mở trang Monetization…');
       set((s) => ({ active: [...s.active, id], refetch: { ...s.refetch, [id]: plan } }));
@@ -442,6 +500,7 @@ export const useTiktok = create<TiktokStore>((set, get) => {
       set((s) => ({ queue: s.queue.slice(1) }));
       start(id);
     }
+    pumpKeep();
   };
 
   /** State của bản thử nghiệm 1 tài khoản → tài khoản đầu tiên (cần đăng nhập lại vì cookie cũ ở kho mặc định) */
@@ -481,6 +540,7 @@ export const useTiktok = create<TiktokStore>((set, get) => {
     active: [],
     refetch: {},
     queue: [],
+    keep: null,
     studio: null,
     videoFetch: null,
     videoInsightError: {},
@@ -580,11 +640,15 @@ export const useTiktok = create<TiktokStore>((set, get) => {
         return;
       }
       set((s) => ({ queue: s.queue.filter((q) => q !== id) }));
+      const keeping = get().keep === id;
+      cancelKeep(id);
       update((s) => {
         const data = { ...s.data };
         delete data[id];
         return { ...s, accounts: s.accounts.filter((a) => a.id !== id), data };
       });
+      // Kho chỉ xoá được khi WebView đã đóng hẳn (như ProxyProbe)
+      if (keeping) await new Promise((r) => setTimeout(r, 1500));
       await removeStore(id);
       await forgetStudioCache(id);
       await pruneThumbs(id, null);
@@ -597,6 +661,7 @@ export const useTiktok = create<TiktokStore>((set, get) => {
         return;
       }
       if (studio) return;
+      cancelKeep(id);
       setBusy(id, 'Đang gắn proxy…');
       prepareNetwork(id).then((err) => {
         if (err) {
@@ -638,6 +703,7 @@ export const useTiktok = create<TiktokStore>((set, get) => {
       const { busy, studio, queue, active } = get();
       const acc = account(id);
       if (!acc || acc.status === 'new' || busy[id] || studio === id || active.includes(id) || queue.includes(id)) return;
+      cancelKeep(id);
       setBusy(id, 'Đang chờ…');
       set((s) => ({ queue: [...s.queue, id] }));
       pump();
@@ -667,6 +733,19 @@ export const useTiktok = create<TiktokStore>((set, get) => {
       });
       applyResult(id, plan, r);
       setBusy(id, null);
+      pump();
+    },
+
+    finishKeep(id, r) {
+      if (get().keep !== id) return;
+      set({ keep: null });
+      if (r.kind === 'ok') {
+        rememberInsightParams(id, r.insightParams).then(() => rememberStudioTemplates(id, r.studioUrls));
+      } else if (r.kind === 'expired') {
+        setStatus(id, 'expired', EXPIRED);
+        forgetStudioCache(id);
+      }
+      // Lỗi khác: số liệu đã hiện rồi, không báo; lần làm mới sau thử lại
       pump();
     },
 
@@ -744,6 +823,7 @@ export const useTiktok = create<TiktokStore>((set, get) => {
           get().finishVideoInsight({ kind: 'ok', data: direct, params: null });
           return;
         }
+        cancelKeep(id);
         set({ videoFetch: { id, video: videoId, page: true } });
       })();
     },

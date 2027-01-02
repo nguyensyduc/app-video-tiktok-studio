@@ -380,6 +380,44 @@ static NSSet<NSString *> *StudioPostPaths(void)
   return paths;
 }
 
+static BOOL hasSessionCookie(NSArray<NSHTTPCookie *> *cookies)
+{
+  for (NSHTTPCookie *c in cookies) {
+    if ([c.name isEqualToString:@"sessionid"] && [c.domain hasSuffix:@"tiktok.com"] && c.value.length > 0) {
+      return YES;
+    }
+  }
+  return NO;
+}
+
+/// Cookie của kho. Vừa mở app, kho chưa được WebView nào dùng thì getAllCookies trả danh sách RỖNG dù cookie vẫn còn
+/// trên máy (đã đo trên iOS 17.2) → đánh thức kho bằng fetchDataRecords (~0,2 giây, chỉ đọc đĩa, không gọi mạng) rồi
+/// đọc lại. Quá 3 giây thì dùng những gì đã có. `done` gọi đúng một lần, trên main thread.
+static void readCookies(WKWebsiteDataStore *store, void (^done)(NSArray<NSHTTPCookie *> *cookies))
+{
+  [store.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
+    if (hasSessionCookie(cookies)) {
+      done(cookies);
+      return;
+    }
+    __block BOOL finished = NO;
+    void (^once)(NSArray<NSHTTPCookie *> *) = ^(NSArray<NSHTTPCookie *> *found) {
+      if (finished) {
+        return;
+      }
+      finished = YES;
+      done(found);
+    };
+    [store fetchDataRecordsOfTypes:[NSSet setWithObject:WKWebsiteDataTypeCookies]
+                 completionHandler:^(NSArray<WKWebsiteDataRecord *> *records) {
+                   [store.httpCookieStore getAllCookies:once];
+                 }];
+    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, 3 * NSEC_PER_SEC), dispatch_get_main_queue(), ^{
+      once(cookies);
+    });
+  }];
+}
+
 /// Gọi API của TikTok Studio bằng cookie đăng nhập trong kho `uuid`, đi qua proxy của kho (studioGet / studioPost).
 /// requireProxy: tài khoản dùng proxy → kho phải đã gắn proxy, chưa gắn thì từ chối (không gọi bằng IP thật). Header
 /// như fetch() của trang Studio trong Safari (UA của WebView, Referer là trang Studio). Cookie TikTok trả về không ghi
@@ -431,7 +469,7 @@ static NSSet<NSString *> *StudioPostPaths(void)
     reject(@"proxy", @"Kho chưa gắn proxy – không gọi (tránh lộ IP thật)", nil);
     return;
   }
-  [store.httpCookieStore getAllCookies:^(NSArray<NSHTTPCookie *> *cookies) {
+  readCookies(store, ^(NSArray<NSHTTPCookie *> *cookies) {
     NSURLSessionConfiguration *conf = [NSURLSessionConfiguration ephemeralSessionConfiguration];
     if (proxy.count > 0) {
       conf.proxyConfigurations = proxy;
@@ -482,7 +520,7 @@ static NSSet<NSString *> *StudioPostPaths(void)
                   resolve(@{@"status" : @(status), @"body" : body ?: @""});
                 }] resume];
     [session finishTasksAndInvalidate];
-  }];
+  });
 }
 
 /// GET API số liệu của TikTok Studio (chỉ https://www.tiktok.com + đường dẫn trong StudioGetPaths: làm mới và màn chi

@@ -12,7 +12,7 @@ import type { StudioTemplates } from './studioDirect';
 export interface StudioCache {
   insight?: InsightParams;
   templates?: StudioTemplates;
-  /** Lúc mở trang Monetization gần nhất (ms) – quá PAGE_MAX_AGE_MS thì mở trang thật lại */
+  /** Lúc mở trang Monetization gần nhất (ms) – quá PAGE_MAX_AGE_MS thì mở trang thật lại ở nền (store.ts keep) */
   pageAt?: number;
 }
 

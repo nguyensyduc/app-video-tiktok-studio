@@ -11,8 +11,9 @@ import { DESKTOP_UA, MAX_POST_PAGES, MONETIZATION, VIEW_DAYS } from './scripts';
  * kèm (device_id, odinId…). Vì vậy:
  *  - Lần làm mới bằng trang (StudioRefresher) giữ lại URL các API trang đã gọi, chỉ những tham số trong danh sách
  *    STUDIO_PARAM_KEYS (không token, không chữ ký), trong bộ nhớ + Keychain của máy (studioCache.ts – có device_id).
- *  - Cứ PAGE_MAX_AGE_MS lại mở trang thật một lần để cookie phụ của TikTok được làm mới và nhịp truy cập giống người
- *    dùng thật.
+ *  - Luôn gọi thẳng trước, doanh thu / lượt xem đọc xong là báo ngay (onPartial), không chờ danh sách video. Lần mở
+ *    trang gần nhất đã quá PAGE_MAX_AGE_MS → vẫn gọi thẳng, trả stale: true để store mở trang thật Ở NỀN sau khi đã
+ *    hiện số (làm mới cookie phụ của TikTok + mẫu URL).
  *  - Gọi thẳng không được (thiếu tham số, TikTok trả lỗi / hết phiên) → app làm mới bằng trang như cũ (trang tự nhận ra
  *    hết phiên). Riêng lỗi kho chưa gắn proxy thì dừng hẳn, không thử cách khác.
  * Mọi request đi qua native studioGet (proxy + cookie của kho tài khoản), không dùng fetch của JS.
@@ -147,7 +148,15 @@ export const rememberStudioTemplates = async (accountId: string, urls: string[],
   if (templates) await updateStudioCache(accountId, (c) => ({ ...c, templates, pageAt: now }));
 };
 
-export type DirectRefresh = { parsed: ParsedStudio; postsDone: boolean; responses: number; ms: number; timeline: string };
+export type DirectRefresh = {
+  parsed: ParsedStudio;
+  postsDone: boolean;
+  responses: number;
+  ms: number;
+  timeline: string;
+  /** Lần mở trang gần nhất đã quá PAGE_MAX_AGE_MS → nên mở trang ở nền để làm mới cookie + mẫu URL */
+  stale: boolean;
+};
 
 const isObj = (x: unknown): x is Record<string, unknown> => typeof x === 'object' && x !== null && !Array.isArray(x);
 /** status_code (m10n_center, insight) hoặc statusCode (user) phải là 0 */
@@ -160,18 +169,21 @@ const between = (a: number, b: number) => a + Math.random() * (b - a);
  * video tới plan.postsSince, bài đăng mới nhất, user / all_programs khi plan cần) với nhịp như captureScript: các API
  * lệch nhau ngẫu nhiên, trang video lần lượt có giãn cách. null: không gọi thẳng được lần này → làm mới bằng trang.
  * Ném lỗi khi native từ chối vì kho chưa gắn proxy.
+ * onPartial: gọi ngay khi có doanh thu / lượt xem / trạng thái chương trình, mỗi lần chỉ gồm phần vừa đọc. KHÔNG báo
+ * từng trang danh sách video: mergeParsed cần cả danh sách một lần (ngày bị loại của lần quét đầu, video đã xoá).
  */
 export async function refreshDirect(
   accountId: string,
   plan: RefetchPlan,
   viaProxy: boolean,
-  deps: { now?: () => number; wait?: (ms: number) => Promise<void> } = {},
+  deps: { now?: () => number; wait?: (ms: number) => Promise<void>; onPartial?: (parsed: ParsedStudio) => void } = {},
 ): Promise<DirectRefresh | null> {
   const now = deps.now ?? Date.now;
   const wait = deps.wait ?? sleep;
   const started = now();
   const { templates: t, insight: params, pageAt } = await studioCacheFor(accountId);
-  if (!t || !params || pageAt == null || started < pageAt || started - pageAt > PAGE_MAX_AGE_MS) return null;
+  if (!t || !params || pageAt == null) return null;
+  const stale = started < pageAt || started - pageAt > PAGE_MAX_AGE_MS;
   if (!t.analytics || (plan.user && !t.user) || (plan.programs && !t.programs)) return null;
 
   const storeId = storeIdOf(accountId);
@@ -195,8 +207,15 @@ export async function refreshDirect(
     delay += between(120, 500);
     return wait(delay)
       .then(() => get(url))
-      .then(() => mark(label));
+      .then((body) => {
+        mark(label);
+        if (!stopped) deps.onPartial?.(parseStudioResponses([{ url, body }], now()));
+      });
   };
+
+  // Số chính gọi trước tiên để hiện sớm nhất
+  const income = one(studioUrl(PATHS.analytics, t.analytics), 'doanh thu');
+  const views = one(insightUrl(params, [{ insigh_type: 'vv_history', days: VIEW_DAYS, end_days: 1 }]), 'lượt xem');
 
   const posts = async (): Promise<boolean> => {
     if (!t.posts) return false;
@@ -271,18 +290,20 @@ export async function refreshDirect(
     }
   };
 
-  const views = insightUrl(params, [{ insigh_type: 'vv_history', days: VIEW_DAYS, end_days: 1 }]);
   try {
     const [postsDone] = await Promise.all([
       posts(),
-      one(studioUrl(PATHS.analytics, t.analytics), 'doanh thu'),
-      one(views, 'lượt xem'),
+      income,
+      views,
       userNeeded,
       latestPosts(),
       plan.programs && t.programs ? one(studioUrl(PATHS.programs, t.programs), 'chương trình') : null,
     ]);
     const ms = now() - started;
-    return { parsed: parseStudioResponses(responses, now()), postsDone, responses: responses.length, ms, timeline: marks.join(' · ') };
+    const parsed = parseStudioResponses(responses, now());
+    // Tham số quá cũ có thể làm TikTok trả khung rỗng mà không báo lỗi → không coi là thành công, làm mới bằng trang
+    if (stale && (!parsed.daily.length || !parsed.views?.length)) return null;
+    return { parsed, postsDone, responses: responses.length, ms, timeline: marks.join(' · '), stale };
   } catch (e) {
     stopped = true;
     if (isProxyRefusal(e)) throw e;

@@ -52,6 +52,7 @@ const ok = (r: CapturedResponse, suffix: string) =>
 export function StudioRefresher({
   dataStoreId,
   refetch: refetchProp,
+  paramsOnly = false,
   onDone,
   onStep,
 }: {
@@ -59,6 +60,11 @@ export function StudioRefresher({
   dataStoreId: string;
   /** Có gọi lại API thông tin kênh / trạng thái chương trình lần này không, đọc video lùi tới đâu (refetch.ts) */
   refetch?: RefetchPlan;
+  /**
+   * Chỉ mở trang để TikTok làm mới cookie và lấy lại tham số + mẫu URL (store.ts keep), không gọi lại API nào: xong khi
+   * trang đã tự gọi đủ API. Kết quả 'ok' có parsed rỗng.
+   */
+  paramsOnly?: boolean;
   onDone: (r: RefreshResult) => void;
   onStep?: (s: string) => void;
 }) {
@@ -101,6 +107,10 @@ export function StudioRefresher({
   const runCapture = () => {
     if (captured.current || finished.current) return;
     captured.current = true;
+    if (paramsOnly) {
+      finishOk({ daily: [] });
+      return;
+    }
     mark('đọc');
     onStep?.('Đang đọc doanh thu, lượt xem và danh sách video…');
     const latest = new Map<string, string>();
@@ -129,9 +139,13 @@ export function StudioRefresher({
       return;
     }
     mark('xong');
+    finishOk(parseStudioResponses(responses.current));
+  };
+
+  const finishOk = (parsed: ParsedStudio) =>
     finish({
       kind: 'ok',
-      parsed: parseStudioResponses(responses.current),
+      parsed,
       responses: responses.current.length,
       avatarUrls: avatarUrls.current,
       postsDone: postsDone.current,
@@ -140,13 +154,14 @@ export function StudioRefresher({
       ms: ms(),
       timeline: timeline(),
     });
-  };
 
   const maybeCapture = () => {
     if (captured.current) return;
     if (saw('/m10n_center/reward_analytics') && saw('/m10n_center/reward_analytics_per_post')) {
       // Trạng thái chương trình thường về cùng lúc – chờ thêm chút nếu chưa có (lần này cần đọc)
-      if (!refetch.programs || saw('/m10n_center/all_programs')) runCapture();
+      // Chỉ lấy mẫu URL: cần đủ cả API user, thiếu thì lần sau cần thông tin kênh sẽ không gọi thẳng được
+      if (paramsOnly && !saw('/tiktokstudio/api/web/user')) later(runCapture, PROGRAMS_GRACE_MS);
+      else if (!refetch.programs || saw('/m10n_center/all_programs')) runCapture();
       else later(runCapture, PROGRAMS_GRACE_MS);
     }
   };
